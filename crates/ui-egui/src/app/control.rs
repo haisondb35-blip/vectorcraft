@@ -1,6 +1,5 @@
 use craft::automation::ControlChannel;
 use craft::automation::screenshot::{DocumentId, Finished, settle_ms};
-use craft::ui::runtime::motion;
 use craft::ui::runtime::windows::WindowHost;
 use serde_json::json;
 use vectorcraft_engine::file_access::AutomationRoots;
@@ -69,12 +68,13 @@ impl VectorcraftApp {
         let host = WindowHost::of(ctx);
         let document = self.document_identity();
         channel.captures.note_windows(&host, document);
-        let finished = channel.captures.drain(motion::now(), document);
+        let now = self.instant();
+        let finished = channel.captures.drain(now, document);
         self.finish_captures(channel, finished);
         let settle = settle_ms(ctx.global_style().animation_time);
         while let Some(req) = self.deferred_slot(pane).take().or_else(|| channel.next_request()) {
             // A request held past its deadline is answered as one still queued then.
-            if req.deadline.is_some_and(|deadline| motion::now() >= deadline) {
+            if req.deadline.is_some_and(|deadline| self.instant() >= deadline) {
                 let _ = req.reply.send(json!({"ok": false, "error": craft::automation::control::expired_error()}));
                 continue;
             }
@@ -107,7 +107,8 @@ impl VectorcraftApp {
                 }
             };
             let document = self.document_identity();
-            channel.settle(req, reply, document, settle);
+            let now = self.instant();
+            channel.settle_at(req, reply, document, settle, now);
         }
         // A capture is issued only after passes settle it, and an idle window runs none; a hidden
         // one runs only this logic unless asked to paint. Its readback finishes only in a later frame,
@@ -124,9 +125,10 @@ impl VectorcraftApp {
     /// due, answering those that expired or lost their window meanwhile.
     pub(crate) fn issue_captures(&mut self, ctx: &egui::Context) {
         let document = self.document_identity();
+        let now = self.instant();
         self.each_channel(|app, _, channel| {
             channel.captures.note_pass();
-            let finished = channel.captures.issue(&WindowHost::of(ctx), motion::now(), document);
+            let finished = channel.captures.issue(&WindowHost::of(ctx), now, document);
             app.finish_captures(channel, finished);
         });
     }
