@@ -39,7 +39,7 @@ pub(crate) mod panes;
 mod quick_pen_bar;
 mod raster;
 pub(crate) mod rulers;
-mod selection;
+pub(crate) mod selection;
 mod selection_widgets;
 pub(crate) mod task_bar;
 mod tool_adapter;
@@ -299,6 +299,7 @@ fn show_body(app: &mut VectorcraftApp, ui: &mut Ui, space: &CanvasSpace, pass: O
         crate::dialogs::simplify_slider::show(app, ui, &space.view);
     }
     guides::show(app, ui, space, win, kind);
+    widgets::show_hollow_corners(app, ui, space, kind);
     // The selection's marks paint here, under the widgets and bars, and are drawn after the tool host has taken this
     // frame's pointer event, from the document as the event leaves it.
     let marks = PaintSlot::reserve(ui.painter());
@@ -404,15 +405,12 @@ fn compass(app: &VectorcraftApp, ui: &mut Ui, space: &CanvasSpace) -> Option<Can
     })
 }
 
-/// `rect` without the strip the vertical scroll bar takes along its right edge (the bar's thickness and its margin,
-/// the sizes `CanvasScrollbars` draws with), in the screen modes that show the scroll bars.
+/// `rect` without the strips the scroll bars take, in the screen modes that show them ([`scroll_bars`]).
 fn clear_of_scroll_bars(app: &VectorcraftApp, ui: &Ui, rect: egui::Rect) -> egui::Rect {
     if app.ui.screen_mode >= 2 {
         return rect;
     }
-    let env = Env::of(ui);
-    let strip = env.tokens.size.icon.md + env.tokens.space.gap.tight;
-    egui::Rect::from_min_max(rect.min, egui::pos2((rect.right() - strip).max(rect.left()), rect.bottom()))
+    CanvasScrollbars::clear_of(ui, rect, false, false)
 }
 
 /// The scroll bars along the right and bottom edges (Normal and Full Screen with Menu Bar): the view
