@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "accesskit"
-version = "0.25.1"
+version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad442f58ee04714aaa0ba0a2768c1ea1935b29507bb22ddece8cbbc76db02932"
+checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
 dependencies = [
  "uuid",
 ]
@@ -27,9 +27,9 @@ dependencies = [
 
 [[package]]
 name = "accesskit_consumer"
-version = "0.39.1"
+version = "0.39.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a45e2bb300bea6d5f33a82c3e051c3ddc6f41c209750f68a0acbe991a284344"
+checksum = "f3da8f27636015191b2264ee1df681503170a632cafd832fdc1edfdd4e3a2fd3"
 dependencies = [
  "accesskit",
  "hashbrown 0.17.1",
@@ -51,9 +51,9 @@ dependencies = [
 
 [[package]]
 name = "accesskit_macos"
-version = "0.27.1"
+version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5701624bf6a11efb6d4c8e922bf44126ed96250e5faa9a7a0468c979635839a4"
+checksum = "123828ceeec755b05255e3976cb0852993202de98a0626c97dd8d34246991f84"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -1837,6 +1837,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-pbr"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=77ade517ecb2a6ad86feb2f9983a098ad5738fc6#77ade517ecb2a6ad86feb2f9983a098ad5738fc6"
+dependencies = [
+ "craft-texture",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-pcraft-format"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=77ade517ecb2a6ad86feb2f9983a098ad5738fc6#77ade517ecb2a6ad86feb2f9983a098ad5738fc6"
@@ -2085,6 +2094,14 @@ dependencies = [
  "unicode-general-category",
  "unicode-linebreak",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "craft-texture"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=77ade517ecb2a6ad86feb2f9983a098ad5738fc6#77ade517ecb2a6ad86feb2f9983a098ad5738fc6"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2891,6 +2908,7 @@ dependencies = [
  "raw-window-handle",
  "smithay-clipboard",
  "web-time",
+ "webbrowser",
  "windows-sys 0.61.2",
  "winit",
 ]
@@ -8534,7 +8552,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -8578,7 +8596,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-affinity"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-affinity",
  "craft-image-codecs",
@@ -8588,26 +8606,26 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-apischema"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "vectorcraft-brush"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "kurbo 0.13.1",
  "serde",
  "serde_json",
  "vectorcraft-color",
  "vectorcraft-doc",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
 ]
 
 [[package]]
 name = "vectorcraft-cad"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-dxf",
  "craft-image-codecs",
@@ -8619,14 +8637,14 @@ dependencies = [
  "vectorcraft-color",
  "vectorcraft-doc",
  "vectorcraft-effects",
- "vectorcraft-geom 0.25.4",
- "vectorcraft-pathops 0.25.4",
+ "vectorcraft-geom 0.25.5",
+ "vectorcraft-pathops 0.25.5",
  "vectorcraft-text",
 ]
 
 [[package]]
 name = "vectorcraft-cli"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "log",
  "objc2-core-foundation",
@@ -8637,7 +8655,7 @@ dependencies = [
  "vectorcraft-doc",
  "vectorcraft-engine",
  "vectorcraft-format",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-mcp",
  "vectorcraft-render",
  "vectorcraft-svg",
@@ -8649,7 +8667,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-color"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-cms",
  "craft-color-ui",
@@ -8665,7 +8683,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-doc"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "chrono",
  "craft-image-codecs",
@@ -8681,13 +8699,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tiff",
  "vectorcraft-color",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "zune-jpeg",
 ]
 
 [[package]]
 name = "vectorcraft-effects"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-image-codecs",
  "craft-svg",
@@ -8697,8 +8715,8 @@ dependencies = [
  "svgtypes 0.16.1",
  "vectorcraft-color",
  "vectorcraft-doc",
- "vectorcraft-geom 0.25.4",
- "vectorcraft-pathops 0.25.4",
+ "vectorcraft-geom 0.25.5",
+ "vectorcraft-pathops 0.25.5",
  "vectorcraft-plugins",
  "vectorcraft-text",
  "vectorcraft-three-d",
@@ -8708,7 +8726,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-engine"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "apple-native-keyring-store",
  "cfb",
@@ -8749,6 +8767,7 @@ dependencies = [
  "skrifa 0.47.0",
  "thiserror 2.0.21",
  "tiff",
+ "unicode-normalization",
  "vectorcraft-affinity",
  "vectorcraft-apischema",
  "vectorcraft-brush",
@@ -8757,10 +8776,10 @@ dependencies = [
  "vectorcraft-doc",
  "vectorcraft-eps",
  "vectorcraft-format",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-js",
  "vectorcraft-metafile",
- "vectorcraft-pathops 0.25.4",
+ "vectorcraft-pathops 0.25.5",
  "vectorcraft-pdf",
  "vectorcraft-plugins",
  "vectorcraft-render",
@@ -8780,7 +8799,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-eps"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-eps",
  "craft-image-codecs",
@@ -8801,9 +8820,9 @@ dependencies = [
  "vectorcraft-doc",
  "vectorcraft-effects",
  "vectorcraft-eps",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-metafile",
- "vectorcraft-pathops 0.25.4",
+ "vectorcraft-pathops 0.25.5",
  "vectorcraft-pdf",
  "vectorcraft-render",
  "vectorcraft-testkit",
@@ -8812,7 +8831,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-format"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-gzip",
  "craft-vectorcraft-format",
@@ -8824,7 +8843,7 @@ dependencies = [
  "thiserror 2.0.21",
  "vectorcraft-brush",
  "vectorcraft-doc",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-testkit",
 ]
 
@@ -8840,7 +8859,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-geom"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "kurbo 0.13.1",
  "proptest",
@@ -8851,7 +8870,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-js"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "chrono",
  "craft-xml",
@@ -8862,7 +8881,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-mcp"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft",
  "craft-image-codecs",
@@ -8874,7 +8893,7 @@ dependencies = [
  "vectorcraft-doc",
  "vectorcraft-engine",
  "vectorcraft-format",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-render",
  "vectorcraft-svg",
  "vectorcraft-testkit",
@@ -8883,7 +8902,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-metafile"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-image-codecs",
  "craft-metafile",
@@ -8893,7 +8912,7 @@ dependencies = [
  "vectorcraft-color",
  "vectorcraft-doc",
  "vectorcraft-effects",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-text",
 ]
 
@@ -8910,19 +8929,19 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-pathops"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "kurbo 0.13.1",
  "linesweeper",
  "proptest",
  "thiserror 2.0.21",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-testkit",
 ]
 
 [[package]]
 name = "vectorcraft-pdf"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "aes 0.8.4",
  "chrono",
@@ -8951,7 +8970,7 @@ dependencies = [
  "vectorcraft-color",
  "vectorcraft-doc",
  "vectorcraft-effects",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-pdf",
  "vectorcraft-testkit",
  "vectorcraft-text",
@@ -8959,7 +8978,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-plugin-worker"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "js-sys",
  "vectorcraft-plugins",
@@ -8969,7 +8988,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-plugins"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-image-codecs",
  "craft-vectorcraft-format",
@@ -8981,7 +9000,7 @@ dependencies = [
  "thiserror 2.0.21",
  "vectorcraft-color",
  "vectorcraft-doc",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-js",
  "vectorcraft-plugins",
  "wasmi",
@@ -8992,7 +9011,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-render"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-gif",
  "craft-image-codecs",
@@ -9010,7 +9029,7 @@ dependencies = [
  "vectorcraft-color",
  "vectorcraft-doc",
  "vectorcraft-effects",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-plugins",
  "vectorcraft-testkit",
  "vectorcraft-text",
@@ -9023,7 +9042,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-scriptcheck"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "proptest",
  "unicode-properties",
@@ -9031,7 +9050,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-svg"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-docpath",
  "craft-image-codecs",
@@ -9055,8 +9074,8 @@ dependencies = [
  "vectorcraft-color",
  "vectorcraft-doc",
  "vectorcraft-effects",
- "vectorcraft-geom 0.25.4",
- "vectorcraft-pathops 0.25.4",
+ "vectorcraft-geom 0.25.5",
+ "vectorcraft-pathops 0.25.5",
  "vectorcraft-render",
  "vectorcraft-testkit",
  "vectorcraft-text",
@@ -9064,7 +9083,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-testkit"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-image-codecs",
  "fax",
@@ -9075,14 +9094,14 @@ dependencies = [
  "vectorcraft-doc",
  "vectorcraft-engine",
  "vectorcraft-format",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-render",
  "vectorcraft-svg",
 ]
 
 [[package]]
 name = "vectorcraft-text"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft",
  "craft-fonts-build",
@@ -9100,23 +9119,24 @@ dependencies = [
  "unicode-script",
  "unicode-segmentation",
  "vectorcraft-doc",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vello_cpu",
  "write-fonts",
 ]
 
 [[package]]
 name = "vectorcraft-three-d"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
+ "craft-pbr",
  "proptest",
- "vectorcraft-geom 0.25.4",
- "vectorcraft-pathops 0.25.4",
+ "vectorcraft-geom 0.25.5",
+ "vectorcraft-pathops 0.25.5",
 ]
 
 [[package]]
 name = "vectorcraft-thumbnail-handler"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "png 0.18.1",
  "windows",
@@ -9125,7 +9145,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-tools"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-image-codecs",
  "kurbo 0.13.1",
@@ -9135,15 +9155,15 @@ dependencies = [
  "vectorcraft-color",
  "vectorcraft-doc",
  "vectorcraft-effects",
- "vectorcraft-geom 0.25.4",
- "vectorcraft-pathops 0.25.4",
+ "vectorcraft-geom 0.25.5",
+ "vectorcraft-pathops 0.25.5",
  "vectorcraft-text",
  "vectorcraft-tools",
 ]
 
 [[package]]
 name = "vectorcraft-trace"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft-image-codecs",
  "image",
@@ -9151,12 +9171,12 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
 ]
 
 [[package]]
 name = "vectorcraft-ui-egui"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -9182,7 +9202,7 @@ dependencies = [
  "vectorcraft-engine",
  "vectorcraft-eps",
  "vectorcraft-format",
- "vectorcraft-geom 0.25.4",
+ "vectorcraft-geom 0.25.5",
  "vectorcraft-pdf",
  "vectorcraft-plugins",
  "vectorcraft-render",
@@ -9197,7 +9217,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-web"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
  "craft",
  "craft-web-api",
@@ -9631,6 +9651,22 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webbrowser"
+version = "1.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13b31216ad837f3f4062538be333d8431d37c11832ef86924a3d0ad50defdc2f"
+dependencies = [
+ "jni",
+ "log",
+ "ndk-context",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "url",
+ "web-sys",
 ]
 
 [[package]]
@@ -10426,9 +10462,11 @@ checksum = "9440ea3e5aeabb0ac63af70daf835274065238cdd0cec83418f417eae38bacee"
 
 [[package]]
 name = "xtask"
-version = "0.25.4"
+version = "0.25.5"
 dependencies = [
+ "craft-fonts-build",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
