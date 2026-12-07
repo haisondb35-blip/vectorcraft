@@ -24,10 +24,10 @@ macro_rules! tl {
 }
 
 pub mod addons;
-pub mod assistant;
 /// Agents in the open window through the ArtCraft Launcher's switch (desktop).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
+pub mod assistant;
 pub mod background;
 mod brand;
 pub mod canvas;
