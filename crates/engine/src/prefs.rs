@@ -330,6 +330,8 @@ pub struct Prefs {
     pub pdf_text_as: String,
     // Clipboard Handling
     pub copy_as_svg: bool,
+    /// On Copy: PDF: Copy and Cut also give other apps a PDF of the art (on by default). Saved
+    /// preferences keep the value they were saved with.
     pub copy_as_pdf: bool,
     pub copy_aicb: bool,
     pub aicb_mode: String,
@@ -426,8 +428,8 @@ pub struct Prefs {
     pub web_export_presets: Vec<cmd::webexport::WebPreset>,
     /// The VectorCraft Options a native Save or Save As used last (Preview, Embed ICC Profiles,
     /// Create PDF-Compatible File…; not the artboards it picked, nor Use Compression, which its
-    /// preference decides): `file.formatOptions` offers them for a document not yet saved as a
-    /// native file. Not a Preferences dialog field.
+    /// preference decides, nor the format version): `file.formatOptions` offers them for a
+    /// document not yet saved as a native file. Not a Preferences dialog field.
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub native_save_options: serde_json::Map<String, serde_json::Value>,
     /// Save for Web: the settings the dialog opens on (`webExport.settings`); none until set.
@@ -724,7 +726,7 @@ impl Default for Prefs {
             update_links: s("askWhenModified"),
             pdf_text_as: s("text"),
             copy_as_svg: true,
-            copy_as_pdf: false,
+            copy_as_pdf: true,
             copy_aicb: false,
             aicb_mode: s("preserveAppearance"),
             paste_text_formatting: s("keep"),
