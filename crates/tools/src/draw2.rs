@@ -39,6 +39,9 @@ pub const MIN_FIT_TOLERANCE: f64 = MIN_FIDELITY / 640.0;
 /// A change to either range changes this bound with it.
 pub const MAX_FIT_TOLERANCE: f64 = 100.0 / 0.0313;
 
+/// The coarsest document-space fit for a fixed Eraser cutter, equal to the closest Simplify slider setting.
+pub const ERASER_MAX_FIT_TOLERANCE: f64 = 1.0 / 32.0;
+
 /// The lowest Fidelity (screen pixels) the Smooth tool takes.
 pub const SMOOTH_MIN_FIDELITY: f64 = 0.05;
 
@@ -465,12 +468,8 @@ fn shown(cx: &ToolContext, path_type: bool) -> Vec<NodeId> {
     v
 }
 
-/// Nearest anchor within `tol`: (path, subpath, anchor).
-pub(crate) fn hit_anchor(cx: &ToolContext, p: Point, tol: f64) -> Option<(NodeId, usize, usize)> {
-    anchor_in(cx, candidate_paths(cx), p, tol)
-}
-
-/// [`hit_anchor`] on the [`anchor_owners`], selected type on a path's path included.
+/// Nearest anchor within `tol` on the [`anchor_owners`], selected type on a path's path included:
+/// (path, subpath, anchor).
 pub(crate) fn hit_owner_anchor(cx: &ToolContext, p: Point, tol: f64) -> Option<(NodeId, usize, usize)> {
     anchor_in(cx, anchor_owners(cx), p, tol)
 }
@@ -523,7 +522,7 @@ pub(crate) fn insert_anchor((id, si, seg, t): (NodeId, usize, usize, f64)) -> Ac
     Action::Exec("path.insertAnchor".into(), json!({"id": id.0, "subpath": si, "segment": seg, "t": t}))
 }
 
-/// Delete the anchor [`hit_anchor`] or [`anchor_in`] found.
+/// Delete the anchor [`hit_owner_anchor`] or [`anchor_in`] found.
 pub(crate) fn remove_anchor((id, si, ai): (NodeId, usize, usize)) -> Action {
     Action::Exec("path.removeAnchor".into(), json!({"id": id.0, "subpath": si, "anchor": ai}))
 }

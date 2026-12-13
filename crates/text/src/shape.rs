@@ -1158,6 +1158,9 @@ fn source_run_at(runs: &[(Range<usize>, &CharStyle)], span: &Range<usize>, byte:
 fn drawn_alike(a: &CharStyle, b: &CharStyle, vertical: bool) -> bool {
     // Exhaustive, like `shapes_alike`: compare borrowed fields without copying feature lists.
     let CharStyle {
+        // Export diagnostics do not change shaping or cluster boundaries.
+        fill_source_inks: _,
+        stroke_source_inks: _,
         font_family,
         font_style,
         file_font_id,
@@ -1294,6 +1297,9 @@ pub(crate) fn warichu_alike(a: &CharStyle, b: &CharStyle) -> bool {
 fn shapes_alike(a: &CharStyle, b: &CharStyle) -> bool {
     // Every field is named, so that a new attribute has to be sorted into one group or the other.
     let CharStyle {
+        // Export diagnostics do not change shaping or cluster boundaries.
+        fill_source_inks: _,
+        stroke_source_inks: _,
         font_family,
         font_style,
         file_font_id,
@@ -2090,7 +2096,7 @@ pub(crate) fn painted_box(db: &FontDb, g: &SGlyph) -> Option<kurbo::Rect> {
         return None;
     }
     let image_box = |image: &crate::GlyphImage| image.xf.transform_rect_bbox(image.rect());
-    let b = match db.glyph_colour(&g.face, g.gid, vectorcraft_doc::color::Color::BLACK, None) {
+    let b = match db.glyph_colour(&g.face, g.gid, vectorcraft_doc::color::Color::BLACK.into(), None) {
         Some(crate::colr::ColourContent::Art(art)) => art.geometric_bounds(),
         Some(crate::colr::ColourContent::Image(image)) => Some(image_box(&image)),
         None => match db.glyph_image(&g.face, g.gid) {

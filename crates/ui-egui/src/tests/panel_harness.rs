@@ -385,6 +385,12 @@ impl Panel {
         self.after();
     }
 
+    /// Two clicks at `pos`, where no control needs to be, close enough in time to be a double click.
+    pub(crate) fn double_click_at(&mut self, pos: Pos2) {
+        self.fixture.click_at(pos).click_at(pos);
+        self.after();
+    }
+
     /// A right click on the control named `name`.
     pub(crate) fn secondary_click(&mut self, name: &str) {
         let at = self.find_aimed(name).center();
@@ -489,6 +495,12 @@ impl Panel {
         (shapes, images)
     }
 
+    /// One frame with no input; the shapes it painted, nested shapes flattened, each with the clip it paints under.
+    pub(crate) fn clipped_shapes(&mut self) -> Vec<(Rect, egui::Shape)> {
+        self.take_input();
+        self.fixture.frame_clipped_shapes()
+    }
+
     /// The runs of text the latest frame painted, with their rects.
     pub(crate) fn texts(&self) -> Vec<(String, Rect)> {
         self.fixture.texts().iter().map(|t| (t.text.clone(), t.rect)).collect()
@@ -504,6 +516,11 @@ impl Panel {
         self.texts().into_iter().filter(|(t, _)| t == text).map(|(_, r)| r).collect()
     }
 
+    /// The bounds, clip rectangle and elision state of each run matching the full source `text` in the latest frame.
+    pub(crate) fn painted_runs(&self, text: &str) -> Vec<(Rect, Rect, bool)> {
+        self.fixture.texts().iter().filter(|t| t.text == text).map(|t| (t.rect, t.clip, t.elided)).collect()
+    }
+
     /// The full texts of the runs the latest frame painted cut, with an ellipsis.
     pub(crate) fn cut_texts(&self) -> Vec<String> {
         self.fixture.texts().iter().filter(|t| t.elided).map(|t| t.text.clone()).collect()
@@ -517,6 +534,17 @@ impl Panel {
     /// Whether the latest frame painted `text` cut short with an ellipsis in any of its runs.
     pub(crate) fn elided(&self, text: &str) -> bool {
         self.fixture.texts().iter().any(|t| t.text == text && t.elided)
+    }
+
+    /// Asserts that the latest frame painted each of `labels`, every run of it whole (not cut to an ellipsis) and
+    /// within `width` from the left edge of the room.
+    pub(crate) fn assert_whole(&self, labels: &[&str], width: f32) {
+        for label in labels {
+            let runs: Vec<_> = self.fixture.texts().iter().filter(|t| t.text == *label).map(|t| (t.rect, t.elided)).collect();
+            assert!(!runs.is_empty(), "{label:?} is painted: {:?}", self.texts());
+            assert!(runs.iter().all(|(_, elided)| !elided), "{label:?} is painted whole, not cut to an ellipsis: {runs:?}");
+            assert!(runs.iter().all(|(r, _)| r.right() <= width + 0.5), "{label:?} is painted within {width} pt: {runs:?}");
+        }
     }
 
     /// Where the control of `role` named `name` is, where nodes of other roles share the name.

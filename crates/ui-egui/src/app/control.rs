@@ -73,6 +73,7 @@ impl VectorcraftApp {
         self.finish_captures(channel, finished);
         let settle = settle_ms(ctx.global_style().animation_time);
         let mut handled = 0usize;
+        let mut waiting_for_first_draw = false;
         while let Some(req) = self.deferred_slot(pane).take().or_else(|| channel.next_request()) {
             // A request held past its deadline is answered as one still queued then.
             if req.deadline.is_some_and(|deadline| self.instant() >= deadline) {
@@ -95,6 +96,15 @@ impl VectorcraftApp {
                 *self.deferred_slot(pane) = Some(req);
                 break;
             }
+            // Opening a window and capturing it may be queued together, before its first UI pass records
+            // its viewport. Keep queue order and let it draw; the deadline above still bounds the wait.
+            if req.method == "ui.screenshot" && matches!(self.with_control_origin(|app| control::screenshot_viewport(app, &req.params)), Ok(Ok(None)))
+            {
+                waiting_for_first_draw = true;
+                *self.deferred_slot(pane) = Some(req);
+                ctx.request_repaint();
+                break;
+            }
             // Guarded per request: a panic must not stop the requests behind it.
             let answer = self.with_control_origin(|app| control::handle(app, ctx, &req));
             handled += 1;
@@ -115,10 +125,11 @@ impl VectorcraftApp {
         }
         self.forward_held();
         // A capture is issued only after passes settle it, and an idle window runs none; a hidden
-        // one runs only this logic unless asked to paint. Its readback finishes only in a later frame,
+        // one runs only this logic unless asked to paint. Newly opened targets also need a UI pass
+        // to record their viewport before admission. Its readback finishes only in a later frame,
         // so frames keep coming until it is answered, as production's did. The app answers a held OK
         // only in a pass that pumps the dialogs, so frames also keep coming while a confirm waits on one.
-        if channel.captures.any_pending() || !self.held_confirms.is_empty() {
+        if waiting_for_first_draw || channel.captures.any_pending() || !self.held_confirms.is_empty() {
             if self.viewport_hidden(ctx) {
                 host.paint_while_hidden();
             }

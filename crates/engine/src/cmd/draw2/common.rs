@@ -245,7 +245,7 @@ impl PenRecord {
 pub(super) fn size_profile(p: &Value, samples: &[Sample], cmd: &str) -> Result<Option<(PressureProfile, f64)>> {
     const MODES: &str = "\"fixed\", \"pressure\" or \"stylusWheel\"";
     let variation = ranged(p, "sizeVariation", 0.0, SIZE_VARIATIONS, cmd)?;
-    let read = match p.get("sizeMode").filter(|v| !v.is_null()).map(|v| v.as_str().ok_or(v)) {
+    let read = match crate::cmd::given(p, "sizeMode").map(|v| v.as_str().ok_or(v)) {
         None | Some(Ok("fixed")) => return Ok(None),
         Some(Ok("pressure")) => stroke_pressure(samples),
         Some(Ok("stylusWheel")) => stroke_wheel(samples),
@@ -288,13 +288,11 @@ pub(super) fn usize_req(p: &Value, key: &str, cmd: &str) -> Result<usize> {
     crate::cmd::u64_req(p, key, cmd).map(index)
 }
 
-/// The whole number of 0 or more that `key` holds, or `None` when `key` is absent or null. Any other
-/// value is [`usize_req`]'s error.
+/// The whole number of 0 or more that `key` holds, or `None` when `key` is absent, as
+/// [`index_opt`](crate::cmd::index_opt) reads it. Any other value, null included, is an error:
+/// "`{key}` must be a whole number".
 pub(in super::super) fn usize_opt(p: &Value, key: &str, cmd: &str) -> Result<Option<usize>> {
-    match p.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(_) => usize_req(p, key, cmd).map(Some),
-    }
+    crate::cmd::index_opt(p, key, cmd)
 }
 
 pub(super) fn path_mut(d: &mut Document, id: NodeId) -> Result<&mut PathData> {
@@ -524,6 +522,18 @@ pub(in super::super) fn replace_with_pieces(d: &mut Document, cut: &mut Beside, 
         cut.put(d, id, [n].into_iter().chain(above).collect())?;
     }
     Ok(ids)
+}
+
+/// [`replace_with_pieces`] for the tools that also cut a clip group's clipping path (its first
+/// child): the clipping path keeps the contours of every piece in its own slot, and an empty mask
+/// stays there too, so the clipped art never becomes the mask. Other targets become the pieces.
+pub(in super::super) fn replace_cut_pieces(d: &mut Document, cut: &mut Beside, id: NodeId, pieces: Vec<PathData>) -> Result<Vec<NodeId>> {
+    let clipping_path = d.position(id).is_some_and(|(parent, i, _)| i == 0 && parent.and_then(|p| d.node(p)).is_some_and(|p| p.clips()));
+    if !clipping_path {
+        return replace_with_pieces(d, cut, id, pieces);
+    }
+    set_geometry(d, id, PathData::new(pieces.into_iter().flat_map(|p| p.subpaths).collect()))?;
+    Ok(vec![id])
 }
 
 pub(in super::super) fn ids_json(ids: &[NodeId]) -> Value {

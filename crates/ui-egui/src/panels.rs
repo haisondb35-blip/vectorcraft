@@ -182,15 +182,15 @@ pub(crate) fn corner_radius_row(app: &mut VectorcraftApp, ui: &mut Ui, n: &Node)
 }
 
 /// The Corner select of a live rectangle whose corners share one radius field: the kind of all
-/// four corners, also while some of them are Direct-Selected, blank when they differ. It is one
-/// number cell wide, as the Corner Radius field above it is. A pick sets it on every corner of each
+/// four corners, also while some of them are Direct-Selected, blank when they differ. It is as
+/// wide as its widest kind, so each kind's name shows whole. A pick sets it on every corner of each
 /// selected live rectangle ([`set_rectangle_kinds`]).
 fn corner_kind_row(app: &mut VectorcraftApp, ui: &mut Ui, n: &Node) {
     let Some(lc) = LiveCorners::of(n) else { return };
     let entries = corner_entries();
     let current = lc.style(&lc.all()).1.map_or(Mixed::Mixed, Mixed::Same);
     let picked = Field::new(tl!("Corner"))
-        .show(ui, |ui, _| Select::new(tl!("Corner"), Bind::given(current), &entries).number_cell().show(ui).events.committed().copied())
+        .show(ui, |ui, _| Select::new(tl!("Corner"), Bind::given(current), &entries).sizing(Sizing::Content).show(ui).events.committed().copied())
         .inner
         .flatten();
     if let Some(kind) = picked {
@@ -948,9 +948,9 @@ pub(crate) fn current_stroke(app: &VectorcraftApp) -> Option<StrokeLayer> {
     app.session.shown_stroke()
 }
 
-/// Which Stroke panel values the selection doesn't share and whether Align Stroke applies
-/// ([`vectorcraft_engine::DocState::stroke_mixed`]), cached per document revision. While the Type
-/// tool edits text, the selected characters' stroke shows as it is, and aligns to their glyphs.
+/// Returns which Stroke panel values the edited strokes do not share and whether Align Stroke applies
+/// ([`vectorcraft_engine::Session::stroke_mixed`]), cached by document revision and active Appearance row.
+/// While the Type tool edits text, the selected characters' stroke shows as it is, and aligns to their glyphs.
 /// While the Live Paint Bucket is active, the panel shows the one stroke it paints with, as it does
 /// with nothing selected.
 pub(crate) fn stroke_mixed(app: &VectorcraftApp, ctx: &egui::Context) -> StrokeMixed {
@@ -961,11 +961,11 @@ pub(crate) fn stroke_mixed(app: &VectorcraftApp, ctx: &egui::Context) -> StrokeM
         return StrokeMixed { can_align: true, ..Default::default() };
     }
     let Some(st) = app.session.active() else { return StrokeMixed::default() };
-    let key = (st.uid, st.revision);
-    match pstate::<Option<((u64, u64), StrokeMixed)>>(ctx, "stroke-mixed") {
+    let key = (st.uid, st.revision, app.session.appearance_item());
+    match pstate::<Option<((u64, u64, Option<usize>), StrokeMixed)>>(ctx, "stroke-mixed") {
         Some((k, mixed)) if k == key => mixed,
         _ => {
-            let mixed = st.stroke_mixed();
+            let mixed = app.session.stroke_mixed();
             set_pstate(ctx, "stroke-mixed", Some((key, mixed)));
             mixed
         }
@@ -1509,6 +1509,11 @@ pub(crate) fn popover_body<R>(ui: &mut Ui, mut body: impl FnMut(&mut Ui) -> R) -
     out
 }
 
+/// The active color conversions and registered profile contents used by panel pictures.
+pub(crate) fn color_key() -> u64 {
+    vectorcraft_render::color_settings_key(&vectorcraft_color::cms::active())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1796,6 +1801,8 @@ mod tests_panel_spacing;
 mod tests_plugin_panel;
 #[cfg(test)]
 mod tests_script_console;
+#[cfg(test)]
+mod tests_selected_text;
 #[cfg(test)]
 mod tests_stroke;
 #[cfg(test)]
