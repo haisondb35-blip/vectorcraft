@@ -205,11 +205,11 @@ impl Session {
     /// edge's stroke, or the next selected object's when it has no face or edge; type: its first
     /// run's), else the defaults for new art. When the object whose fill the proxy shows is a
     /// gradient mesh with points picked ([`Session::fill_mesh_points`]), the fill is its first
-    /// picked point's color, which a solid fill color changes.
+    /// picked point's paint, including its swatch link and tint.
     pub fn proxy_paints(&self) -> (Paint, Paint) {
         let points = self.fill_mesh_points();
         let show = |stroke: bool| match self.proxy_source(stroke) {
-            Some((n, None)) if !stroke && let Some(c) = picked_colors(&n, &points).first() => Paint::solid(*c),
+            Some((n, None)) if !stroke && let Some(p) = picked_paints(&n, &points).first() => p.clone(),
             Some((n, item)) => proxy_paint(&n, stroke, item),
             None if stroke => self.paint.stroke.clone(),
             None => self.paint.fill.clone(),
@@ -704,9 +704,9 @@ impl DocState {
             } else {
                 &fills
             };
-            let mut paints = set.iter().flat_map(|n| match picked_colors(n, if stroke || item.is_some() { &[] } else { points }) {
+            let mut paints = set.iter().flat_map(|n| match picked_paints(n, if stroke || item.is_some() { &[] } else { points }) {
                 c if c.is_empty() => vec![proxy_paint(n, stroke, item)],
-                c => c.into_iter().map(Paint::solid).collect(),
+                c => c,
             });
             let Some(p0) = paints.next() else { return false };
             paints.any(|p| !same_in_proxy(&p0, &p))
@@ -779,6 +779,54 @@ impl Session {
         }
         let (fill, stroke) = self.active().map_or((false, false), |st| st.proxy_mixed_with(self.appearance_item(), &self.fill_mesh_points()));
         (fill && !self.tool_paints(false), stroke && !self.tool_paints(true))
+    }
+
+    /// Whether the fill proxy (the stroke proxy, with `stroke`) shows the paint of everything that a
+    /// fill (stroke) command naming no objects would paint, swatch link and tint included. No
+    /// characters may be selected with the Type tool. When an edit targets characters rather than
+    /// an Appearance row, every run must match, since the proxy shows only the first run's paint.
+    pub fn proxy_shows_all(&self, stroke: bool) -> bool {
+        if self.tool_paints(stroke) {
+            return true;
+        }
+        if super::textedit::selected_range(self).is_some_and(|(_, a, b)| a != b) {
+            return false;
+        }
+        let Some(st) = self.active() else { return true };
+        if st.selection.symbol_part.is_some() {
+            return st.selected_symbol_part().is_some_and(|n| runs_share_paint(&n, stroke));
+        }
+        let cmd = if stroke { "paint.setStroke" } else { "paint.setFill" };
+        let params = json!({});
+        let Ok(item) = item_target(self, &params, cmd) else { return false };
+        let item = item.of_kind(self, !stroke);
+        let Ok(selected) = item.targets_for(self, &params, !stroke) else { return false };
+        let ids = super::graph::paint_targets(&st.doc, &selected);
+        let (fill, line) = self.proxy_paints();
+        let shown = if stroke { line } else { fill };
+        let points = self.fill_mesh_points();
+        // Resolve aligned rows just as the paint command does. A text target without the row
+        // takes the paint on every character, even when the first selected object has that row.
+        ids.iter().zip(item.each_target(self, &ids)).all(|(id, target)| {
+            let (Some(n), Some(target)) = (st.doc.node(*id), target) else { return false };
+            let Ok(index) = target.resolve(&n.appearance, !stroke, cmd) else { return false };
+            if index.is_none() && !runs_share_paint(n, stroke) {
+                return false;
+            }
+            let paints = if !stroke && index.is_none() { picked_paints(n, &points) } else { vec![] };
+            if paints.is_empty() { proxy_paint(n, stroke, index) == shown } else { paints.into_iter().all(|p| p == shown) }
+        })
+    }
+}
+
+/// Whether every character takes the complete paint shown by the first run's proxy.
+fn runs_share_paint(n: &Node, stroke: bool) -> bool {
+    match &n.kind {
+        NodeKind::Text(t) => {
+            let mut paints = t.runs.iter().map(|r| if stroke { &r.style.stroke } else { &r.style.fill });
+            paints.next().is_none_or(|first| paints.all(|p| p == first))
+        }
+        _ => true,
     }
 }
 
@@ -1164,13 +1212,13 @@ fn apply_paint_opacity(s: &mut Session, p: &Value, paint: Option<Paint>, opacity
             return Ok(());
         }
         if index.is_none()
-            && let Paint::Solid { color, .. } = paint
+            && matches!(paint, Paint::Solid { .. })
             && let Some((_, points)) = mesh_points.iter().find(|(id, _)| *id == n.id)
             && let NodeKind::Mesh(m) = &mut n.kind
         {
             for i in points {
                 if let Some(q) = m.points.get_mut(*i) {
-                    q.color = *color;
+                    q.set_paint(paint);
                 }
             }
             return Ok(());
@@ -1731,20 +1779,35 @@ fn black_or_white(c: &Color) -> bool {
     }
 }
 
-/// The points the active tool has picked (its `meshPoints` option: the Mesh tool's, Direct
-/// Selection's or the Lasso's) on the gradient meshes among `ids`, in range, each mesh with its points.
+/// The active tool's picked points on the gradient meshes among `ids`, in range and ordered by mesh and point index.
 fn picked_mesh_points(s: &Session, ids: &[NodeId]) -> Vec<(NodeId, Vec<usize>)> {
-    let o = s.tool_options();
-    let (Some(picked), Ok(st)) = (o.get("meshPoints").and_then(Value::as_array), s.doc()) else { return vec![] };
+    let Some(st) = s.active() else { return vec![] };
+    let Some(picked) = s.tool_mesh_points() else {
+        return if s.tool_id() == "eyedropper" { eyedropper_mesh_points(s, &st.doc, ids) } else { vec![] };
+    };
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.into_iter()
+        .filter_map(|id| {
+            let NodeKind::Mesh(mesh) = &st.doc.node(id)?.kind else { return None };
+            let points: Vec<_> = picked.range((id, 0)..(id, mesh.points.len())).map(|(_, index)| *index).collect();
+            (!points.is_empty()).then_some((id, points))
+        })
+        .collect()
+}
+
+/// The Eyedropper keeps the order of points carried over from its previous tool or supplied in its options.
+fn eyedropper_mesh_points(s: &Session, doc: &Document, ids: &[NodeId]) -> Vec<(NodeId, Vec<usize>)> {
+    let options = s.tool_options();
+    let Some(points) = options.get("meshPoints") else { return vec![] };
     let mut out: Vec<(NodeId, Vec<usize>)> = vec![];
-    for pt in picked {
-        let (Some(id), Some(index)) = (pt.get("id").and_then(Value::as_u64).map(NodeId), pt.get("index").and_then(Value::as_u64)) else { continue };
-        let Ok(index) = usize::try_from(index) else { continue };
-        if !ids.contains(&id) || !matches!(st.doc.node(id).map(|n| &n.kind), Some(NodeKind::Mesh(m)) if index < m.points.len()) {
+    for (id, index) in vectorcraft_tools::meshedit::points_of(points) {
+        if !ids.contains(&id) || !matches!(doc.node(id).map(|n| &n.kind), Some(NodeKind::Mesh(mesh)) if index < mesh.points.len()) {
             continue;
         }
-        match out.iter_mut().find(|(m, _)| *m == id) {
-            Some((_, v)) => v.push(index),
+        match out.iter_mut().find(|(mesh, _)| *mesh == id) {
+            Some((_, indices)) => indices.push(index),
             None => out.push((id, vec![index])),
         }
     }
@@ -1755,14 +1818,14 @@ fn picked_mesh_points(s: &Session, ids: &[NodeId]) -> Vec<(NodeId, Vec<usize>)> 
 /// mesh with points picked: the Transparency panel's opacity is theirs then.
 pub(crate) fn picked_mesh_points_of(s: &Session, ids: &[NodeId]) -> Option<Vec<(NodeId, Vec<usize>)>> {
     let v = picked_mesh_points(s, ids);
-    (!ids.is_empty() && ids.iter().all(|id| v.iter().any(|(m, _)| m == id))).then_some(v)
+    (!ids.is_empty() && ids.iter().all(|id| v.iter().any(|(mesh, _)| mesh == id))).then_some(v)
 }
 
-/// The colors of the picked points of `n` (see [`picked_mesh_points`]) when it is a gradient mesh
+/// The paints of the picked points of `n` (see [`picked_mesh_points`]) when it is a gradient mesh
 /// among `points`, in the order they were picked; empty otherwise.
-fn picked_colors(n: &Node, points: &[(NodeId, Vec<usize>)]) -> Vec<Color> {
+fn picked_paints(n: &Node, points: &[(NodeId, Vec<usize>)]) -> Vec<Paint> {
     match (&n.kind, points.iter().find(|(id, _)| *id == n.id)) {
-        (NodeKind::Mesh(m), Some((_, v))) => v.iter().filter_map(|i| m.points.get(*i)).map(|q| q.color).collect(),
+        (NodeKind::Mesh(m), Some((_, v))) => v.iter().filter_map(|i| m.points.get(*i)).map(|q| q.paint()).collect(),
         _ => vec![],
     }
 }
@@ -1774,9 +1837,11 @@ impl Session {
     /// active item is a fill row or an object of a symbol instance is selected, and a mesh with
     /// points picked counts even when other objects are selected with it.
     pub fn fill_mesh_points(&self) -> Vec<(NodeId, Vec<usize>)> {
+        if self.tool_mesh_points().is_none() && self.tool_id() != "eyedropper" {
+            return vec![];
+        }
         let Some(st) = self.active() else { return vec![] };
-        // Only gradient meshes have points to pick: a selection with no mesh and no container that
-        // could hold one skips reading the tool's options.
+        // The mesh editing tools also pick points of other art, such as mesh envelopes.
         let may_hold_mesh = |id: &NodeId| st.doc.node(*id).is_some_and(|n| matches!(n.kind, NodeKind::Mesh(_)) || n.is_container());
         let none_may = || st.selection_paints().map_or_else(|| !st.selection.subjects().iter().any(may_hold_mesh), |p| !p.may_hold_mesh());
         if st.selection.symbol_part.is_some() || none_may() {
@@ -1795,6 +1860,9 @@ impl Session {
     /// gradient mesh with points picked, and while the Appearance panel's active item takes the
     /// opacity (outside opacity mask editing).
     pub fn mesh_points_picked(&self) -> Option<Vec<(NodeId, Vec<usize>)>> {
+        if self.tool_mesh_points().is_none() && self.tool_id() != "eyedropper" {
+            return None;
+        }
         let st = self.active()?;
         let ids = super::opacitymask::transparency_targets(self, &Value::Null).ok()?;
         // Only gradient meshes have points to pick: other targets skip reading the tool's options.

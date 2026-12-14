@@ -42,7 +42,7 @@ use vectorcraft_tools::PaintDefaults;
 use super::{Live, character, current_stroke, live_run, stroke_mixed};
 use crate::VectorcraftApp;
 // PLAN: assumed `crate::edits::{apply_edits, EditPath}` (wg.A16).
-use crate::edits::{EditPath, apply_edits, apply_event};
+use crate::edits::{EditPath, apply_event, apply_number};
 
 /// The Arrowheads row's columns: the start and end heads share the width, and Swap keeps its own.
 const ARROWHEAD_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::Content];
@@ -79,6 +79,24 @@ pub(crate) struct StrokePanel {
     editor_gesture: FieldGesture,
     /// The arrow scale gesture's starting target and targeting state.
     scale_gesture: FieldGesture,
+}
+
+/// The Stroke panel's settings in a pop-up ([`super::popup_view`]), with the gestures of the fields drawn there: the
+/// panel drops its own while its options are hidden.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PopupView {
+    hide_options: bool,
+    editor_gesture: FieldGesture,
+    scale_gesture: FieldGesture,
+}
+
+impl PopupView {
+    /// Exchanges the settings with those of `panel`.
+    pub(crate) fn exchange(&mut self, panel: &mut StrokePanel) {
+        std::mem::swap(&mut self.hide_options, &mut panel.hide_options);
+        std::mem::swap(&mut self.editor_gesture, &mut panel.editor_gesture);
+        std::mem::swap(&mut self.scale_gesture, &mut panel.scale_gesture);
+    }
 }
 
 /// The stroke a weight edit goes to.
@@ -552,19 +570,16 @@ fn weight_ladder(app: &VectorcraftApp) -> Option<&'static Ladder> {
 /// Sends a weight edit of `out` to `target`: a scrub or slider drag is one undo step, a typed, stepped or picked
 /// value commits at once, and while the Type tool edits text the weight goes to the selected characters.
 pub(crate) fn apply_weight(app: &mut VectorcraftApp, out: &NumberOutput, target: WeightTarget) {
-    apply_edits(app, &out.edit, EditPath::Preview, |app, weight: &Option<f64>, phase| {
-        let Some(w) = *weight else { return };
-        match target {
-            WeightTarget::Shown if character::text_editing(app).is_some() => {
-                if matches!(phase, Live::Released) {
-                    set(app, json!({"weight": w}));
-                }
+    apply_number(app, &out.edit, |app, w, phase| match target {
+        WeightTarget::Shown if character::text_editing(app).is_some() => {
+            if matches!(phase, Live::Released) {
+                set(app, json!({"weight": w}));
             }
-            WeightTarget::Shown => live_run(app, tl!("Stroke Weight"), "stroke.set", json!({"weight": w}), phase),
-            WeightTarget::Item(index) => {
-                let params = super::appearance::aligned(app, json!({"index": index, "weight": w}));
-                live_run(app, tl!("Stroke Weight"), "appearance.setItem", params, phase);
-            }
+        }
+        WeightTarget::Shown => live_run(app, tl!("Stroke Weight"), "stroke.set", json!({"weight": w}), phase),
+        WeightTarget::Item(index) => {
+            let params = super::appearance::aligned(app, json!({"index": index, "weight": w}));
+            live_run(app, tl!("Stroke Weight"), "appearance.setItem", params, phase);
         }
     });
 }
@@ -597,7 +612,7 @@ pub(crate) fn link_field(app: &mut VectorcraftApp, ui: &mut Ui, label: &'static 
         open ^= out.link;
     }
     Popover::new(tl!("Stroke"), Bind::bound(&mut open)).opened_by(&field.output).show(ui, |ui, _| {
-        Stack::new().width(LeastWidth::DockColumn).show(ui, |ui, _| show(app, ui));
+        Stack::new().width(LeastWidth::DockColumn).show(ui, |ui, _| super::popup_view::show(app, ui, show));
     });
     ui.data_mut(|d| d.insert_temp(open_id, open));
 }

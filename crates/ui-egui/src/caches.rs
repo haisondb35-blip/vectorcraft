@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -95,8 +96,11 @@ pub struct CanvasCache {
     pub worker_started: bool,
     /// The slices as laid out for (document uid, revision): the canvas draws them every frame.
     pub slices: Option<SliceCache>,
-    /// The print tiling's pages for (document uid, revision) (View → Show Print Tiling).
+    /// The print tiling's pages for the document revision and PPD file stamp (View → Show Print Tiling).
     pub print_tiling: Option<PrintTilingCache>,
+    /// When the cached tiling last failed, for bounded retries of an unchanged PPD.
+    pub print_tiling_failed: Option<crate::print::PpdInstant>,
+    pub(crate) print_ppd_watch: crate::print::PpdWatch,
     /// The gap lines View → Show Live Paint Gaps draws for (document uid, revision).
     pub live_paint_gaps: Option<LivePaintGapsCache>,
     /// Type → Find Font's list of the document's fonts and whether the document misses one, for a
@@ -133,6 +137,10 @@ pub struct CanvasCache {
     pub selection_box: Option<((u64, u64, vectorcraft_effects::preview::Measure), Option<vectorcraft_doc::OrientedBox>)>,
     /// [`VectorcraftApp::selection_bounds`] for (document uid, revision).
     pub selection_bounds: Option<((u64, u64), Option<craft_geom::Rect>)>,
+    /// Selection descriptions and announcements, kept with each open document.
+    pub(crate) selection_descriptions: HashMap<u64, canvas::SelectionDescription>,
+    /// The last live canvas's document, so returning to a visited tab announces its selection.
+    pub(crate) selection_document_uid: Option<u64>,
     /// The selection's outlines, anchors and dots the canvas drew last ([`canvas::selection::SelectionMarks`]).
     pub(crate) selection_marks: Option<canvas::selection::SelectionMarks>,
     /// [`VectorcraftApp::content_bounds_of`] for (document uid, revision), one entry for each open document.
@@ -197,6 +205,12 @@ pub struct CanvasCache {
     /// A press on the canvas committed a panel field's running preview before the tool took the press, as the field's
     /// commit came first in production: the field's own commit later in the pass has nothing left to run.
     pub committed_preview: bool,
+    /// The keys of this frame for the tool's on-canvas value box, in their order, until the tool pass takes them.
+    pub(crate) value_keys: Vec<canvas::value_box::ValueKey>,
+    /// What a screen reader was last told of the value box.
+    pub(crate) value_said: Option<canvas::value_box::Said>,
+    /// What the Contour bar's Distance edit in progress began with; `None` outside one.
+    pub(crate) contour_edit: Option<canvas::contour_bar::DistanceEdit>,
     /// Window › Arrange › Tile: the renders the panes of the other documents draw.
     pub panes: canvas::Panes,
     /// Window › Arrange › Float in Window: what the floating document windows keep between frames.
@@ -378,8 +392,8 @@ pub struct SymbolInstances {
     pub shared: Option<Option<String>>,
 }
 
-/// [`CanvasCache::print_tiling`]: the print tiling of (document uid, revision).
-pub type PrintTilingCache = ((u64, u64), std::sync::Arc<Vec<vectorcraft_pdf::TilingPage>>);
+/// [`CanvasCache::print_tiling`]: pages for (document uid, revision) and the external PPD file stamp.
+pub type PrintTilingCache = (((u64, u64), Option<crate::print::PpdStamp>), std::sync::Arc<Vec<vectorcraft_pdf::TilingPage>>);
 
 /// [`CanvasCache::shape_angle`]: the selected live shape's angle, for (document uid, revision, kind
 /// of shape).

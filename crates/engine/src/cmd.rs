@@ -74,6 +74,7 @@ mod panelcmds;
 pub mod params;
 mod path;
 pub use path::can_join_selection;
+pub(crate) use path::forget_lost_points;
 pub(crate) mod pathops;
 mod patterncmds;
 pub mod patternlib;
@@ -951,7 +952,7 @@ pub(crate) use edit::{Unrecorded, artboard_tool_picks, settle_interaction, typin
 /// The Layers panel refuses the drops `layer.move` refuses: into a locked layer or group.
 pub use layer::locked_within;
 pub(crate) use object::bounds_rewrite;
-pub(crate) use object::{keep_aligned_in, refresh_pixel_aligned};
+pub(crate) use object::{keep_aligned_in, refresh_pixel_aligned, refresh_positional_masks};
 /// The rules `object.scale`, `object.reflect` and `object.shear` check their params with.
 pub use object::{reflect_axis, scale_factors, shear_tangent};
 pub(crate) use paint::{asks_defaults_only, painting_tool_of};
@@ -1058,6 +1059,10 @@ pub use brushsym::reset_transformation_changes;
 /// Whether an object is a symbol set (the Symbolism Tools Options' Symbol Set Density applies to
 /// the selected ones).
 pub use brushsym::is_symbol_set;
+
+/// The objects the brush commands change, and the brush an object's top stroke draws with (the Brushes
+/// panel and Brush Options read them).
+pub use brushsym::{brush_targets, drawn_brush};
 
 /// The Symbols panel's current symbol, as `symbol.list` answers it (the panel reads it on every
 /// frame without running the command).
