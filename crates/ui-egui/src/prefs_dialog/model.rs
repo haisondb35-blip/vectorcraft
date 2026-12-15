@@ -11,18 +11,21 @@ use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::form::{SliderField, SliderFieldLayout};
 use craft::ui::layout_components::Row;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, ParamResult};
 use craft::ui::patterns::preferences::{GroupSpec, PageSpec, PathSetting, PrefValue, PreferencesDraft, PreferencesModel, RowKind, RowSpec};
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use serde_json::{Map, Value, json};
-use vectorcraft_doc::GridSize;
+use vectorcraft_doc::{GridSize, Unit};
 use vectorcraft_engine::Prefs;
-use vectorcraft_engine::cmd::prefscmds::{PREF_CATEGORIES, PREF_SPECS, PrefKind, PrefSpec, folder_check, spec};
+use vectorcraft_engine::cmd::prefscmds::{PREF_GROUPS, PrefKind, PrefSpec, folder_check, spec};
+use vectorcraft_engine::units::{Measure, named_type_unit};
 
-use super::{APP_TITLE_BAR_SHOWN, PrefsWindow, UI_FIELDS, descriptions, script_access};
+use super::{APP_TITLE_BAR_SHOWN, PrefsWindow, UI_FIELDS, descriptions, placement, script_access};
 use crate::VectorcraftApp;
+use crate::dialogs::{form, host::HeldOk};
 use crate::i18n::{Lang, LangExt as _};
 use craft::color_ui::ui::ColorPickerDialog;
-use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
 
 /// Preserve an explicit selection while its font is unavailable, without labeling it Auto or
 /// offering its unreadable native name. The placeholder is not another selectable language.
@@ -44,13 +47,86 @@ pub(super) fn language_choice(pref: &str, languages: Vec<Lang>) -> RowKind<'_> {
 const PIXELS_PER_INCH: f64 = 72.0;
 
 /// The preferences that a dialog's Don't Show Again box turns off, one per dialog; General › Reset All Warning
-/// Dialogs turns each of them back on. The button follows the last one's row.
+/// Dialogs (in General › Preferences File) turns each of them back on.
 pub(super) const WARNING_DIALOGS: &[&str] = &["showExternalScriptWarning"];
 
 /// The row key of the Reset All Warning Dialogs button.
 const RESET_WARNINGS_KEY: &str = "resetWarningDialogs";
-const TRANSPARENCY_GRID_SECTION: &str = "Transparency Grid";
 const TRANSPARENCY_GRID_PREVIEW: &str = "transparencyGridPreview";
+
+/// The rows whose button opens an options dialog over the window: (row key, the button's English label, other words
+/// people search for it by). The dialog's OK applies its options at once, as it does when the dialog opens elsewhere.
+/// Reset Section does not reset them, and Cancel in Preferences does not undo them.
+pub(super) const OPTION_DIALOGS: &[(&str, &str, &str)] = &[
+    ("openEyedropperOptions", "Eyedropper Options…", "sample picks up applies"),
+    ("openPathfinderOptions", "Pathfinder Options…", "precision redundant points unpainted"),
+    ("openPerspectiveGridOptions", "Perspective Grid Options…", "plane switching widget"),
+    ("openPixelSnapOptions", "Pixel Snapping Options…", "snap snapping pixel"),
+    ("openGlyphSnapOptions", "Snap to Glyph Options…", "snap snapping glyph baseline"),
+];
+
+/// The options dialog a row's button opened over the window.
+pub(super) struct OptionsAsked {
+    pub(super) id: DialogId,
+    group: &'static str,
+    /// The values it opened with: OK with the same values runs nothing.
+    opening: DialogFields,
+    /// What its OK runs.
+    pub(super) ok: HeldOk<ParamResult>,
+}
+
+/// Copies the leaves that differ from `before` into `target`. A boolean Eyedropper branch supplies the value for
+/// each of its flags until a leaf is replaced.
+fn overlay_group_changes(target: &mut Value, before: Option<&Value>, after: &Value) {
+    if before == Some(after) {
+        return;
+    }
+    let Value::Object(fields) = after else {
+        *target = after.clone();
+        return;
+    };
+    if target.is_null() {
+        *target = Value::Object(Map::new());
+    } else if target.is_boolean() {
+        *target = Value::Object(fields.keys().map(|key| (key.clone(), target.clone())).collect());
+    }
+    if let Value::Object(target) = target {
+        for (key, value) in fields {
+            let old = before.and_then(|before| before.get(key));
+            if old != Some(value) {
+                overlay_group_changes(target.entry(key.clone()).or_insert(Value::Null), old, value);
+            }
+        }
+    }
+}
+
+/// Compares submitted fields recursively where both values are objects.
+/// For any other difference, returns the submitted value unchanged.
+fn option_changes(opening: Option<&Value>, answer: &Value) -> Option<Value> {
+    if opening == Some(answer) {
+        return None;
+    }
+    let (Some(Value::Object(opening)), Value::Object(fields)) = (opening, answer) else {
+        return Some(answer.clone());
+    };
+    let changes: Map<_, _> =
+        fields.iter().filter_map(|(key, value)| option_changes(opening.get(key), value).map(|change| (key.clone(), change))).collect();
+    (!changes.is_empty()).then_some(Value::Object(changes))
+}
+
+/// Removes the fields named in `changes`. An object change names fields within the stored object.
+fn remove_option_changes(value: &mut Value, changes: &Value) {
+    if let Value::Object(fields) = value {
+        fields.retain(|key, value| match changes.get(key) {
+            Some(change) if change.is_object() && value.is_object() => {
+                remove_option_changes(value, change);
+                true
+            }
+            Some(_) => false,
+            None => true,
+        });
+    }
+}
 
 /// The draft key of the agent settings of Preferences › AI Integrations (`prefs.agents`).
 pub(super) const AGENTS_KEY: &str = "integrations";
@@ -143,22 +219,20 @@ fn applies_at_start() -> String {
     tl!("Applies the next time VectorCraft starts.").to_string()
 }
 
-/// The groups of a page, one per run of equal sections.
-struct Groups<'a> {
-    groups: Vec<GroupSpec<'a>>,
-    last: Option<&'static str>,
+/// The search text of the row `key` labeled `english`: the label, the key, its section's title in the interface's
+/// language and in English, and other words people search for it by.
+fn keywords(key: &str, english: &str) -> &'static str {
+    keywords_in(crate::i18n::current(), key, english)
 }
 
-impl<'a> Groups<'a> {
-    fn add(&mut self, section: &'static str, row: RowSpec<'a>) {
-        if self.last != Some(section) {
-            self.groups.push(GroupSpec::new((!section.is_empty()).then(|| tl!(section)), Vec::new()));
-            self.last = Some(section);
-        }
-        if let Some(group) = self.groups.last_mut() {
-            group.rows.push(row);
-        }
-    }
+/// [`keywords`] with the section's title in `lang`.
+pub(super) fn keywords_in(lang: Lang, key: &str, english: &str) -> &'static str {
+    let (title, english_title) = match placement::place(key) {
+        Some((_, section)) if !section.title.is_empty() => (crate::i18n::tr(lang, section.title), section.title),
+        _ => ("", ""),
+    };
+    let words = [english, key, title, english_title, placement::synonyms(key)];
+    intern(words.iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" "))
 }
 
 impl Live<'_> {
@@ -174,9 +248,11 @@ impl Live<'_> {
         self.w.strings.get(key).map_or("", String::as_str)
     }
 
-    /// Is one of the Units (General, Stroke, Type, East Asian Type) Picas?
+    /// Can the draft or a workspace override supply picas to a length field?
     fn picas_in_use(&self) -> bool {
-        ["unitsGeneral", "unitsStroke", "unitsType", "unitsAsianType"].iter().any(|k| self.text_of(k) == vectorcraft_doc::Unit::Picas.key())
+        let overrides = self.app.session.unit_overrides;
+        [overrides.stroke, overrides.type_size].contains(&Some(Unit::Picas))
+            || ["unitsGeneral", "unitsStroke", "unitsType", "unitsAsianType"].iter().any(|k| self.text_of(k) == Unit::Picas.key())
     }
 
     /// Whether the row `key` acts now: a setting that works only while another allows it is dimmed otherwise.
@@ -212,6 +288,9 @@ impl Live<'_> {
             // The macOS menu bar is the system's, and Alt (Option) does not reach it.
             "altSelectsMenuBar" => !cfg!(target_os = "macos"),
             "monitorProfileDisplay" | "lowLatencyDrawing" => !cfg!(target_arch = "wasm32"),
+            // Without the condensed tab-title face (web builds, builds without craft-fonts) tab titles already draw in
+            // the label's semibold face.
+            "regularWidthTabTitles" => vectorcraft_text::craft_fonts::has_tab_title_face(),
             // Only where the session keeps script grants: not without a settings folder, and not on the web.
             script_access::KEY => self.w.script_access.is_some(),
             "editOriginal" => self.app.services.check_application.is_some() && self.app.services.open_in_application.is_some(),
@@ -274,7 +353,7 @@ impl Live<'_> {
 
     /// The row `key`: its label, search text, help and state.
     fn row<'s>(&'s self, key: &'s str, label: &'static str, english: &'static str, kind: RowKind<'s>) -> RowSpec<'s> {
-        let row = RowSpec::new(key, label, kind).keywords(intern(format!("{english} {key}"))).visible(self.visible(key)).enabled(self.enabled(key));
+        let row = RowSpec::new(key, label, kind).keywords(keywords(key, english)).visible(self.visible(key)).enabled(self.enabled(key));
         match self.help(key) {
             Some(help) => row.help(help),
             None => row,
@@ -299,9 +378,11 @@ impl Live<'_> {
             }
             PrefKind::Length { min, max, measure } => {
                 // In the window's own Units choice, so a change there shows right away.
-                let shown = crate::canvas::rulers::unit_kind(vectorcraft_doc::Unit::named(self.text_of(measure.pref_key())).unwrap_or_default());
+                let name = self.text_of(measure.pref_key());
+                let unit = if measure == Measure::Type { named_type_unit(name) } else { Unit::named(name) };
+                let shown = crate::canvas::rulers::unit_kind(unit.unwrap_or_default());
                 let lengths = LengthUnits::new(UnitKind::Points, shown, PIXELS_PER_INCH);
-                let lengths = crate::fields::bare_points(lengths, self.app.session.prefs.numbers_without_units_are_points);
+                let lengths = crate::fields::bare_points(lengths, self.bool_of("numbersWithoutUnitsArePoints"));
                 RowKind::length(self.num_of(key).unwrap_or(min), min..=max, lengths)
             }
             PrefKind::Int { min, max } => RowKind::int(self.w.draft.get::<i64>(key).unwrap_or(min), min..=max),
@@ -324,43 +405,42 @@ impl Live<'_> {
         self.row(key, label, sp.label, kind)
     }
 
-    /// The page of the English category `cat`: the UI-only rows, then the preferences, in sections.
-    fn page(&self, cat: &'static str) -> PageSpec<'_> {
-        let mut groups = Groups { groups: Vec::new(), last: None };
-        let mut transparency = GroupSpec::new(Some(tl!(TRANSPARENCY_GRID_SECTION)), Vec::new());
-        for &(key, category, label) in UI_FIELDS.iter().filter(|f| f.1 == cat) {
-            let _ = category;
-            groups.add("", self.row(key, tl!(label), label, RowKind::Bool(self.bool_of(key))));
+    /// The row `key` as [`placement`] places it: a UI-only row, a preference, or one of the window's own rows.
+    fn placed_row(&self, key: &'static str) -> Option<RowSpec<'_>> {
+        if let Some(&(key, _, label)) = UI_FIELDS.iter().find(|f| f.0 == key) {
+            return Some(self.row(key, tl!(label), label, RowKind::Bool(self.bool_of(key))));
         }
-        for sp in PREF_SPECS.iter().filter(|s| s.category == cat) {
-            if sp.section == TRANSPARENCY_GRID_SECTION {
-                transparency.rows.push(self.spec_row(sp));
-                continue;
-            }
-            groups.add(sp.section, self.spec_row(sp));
-            if sp.key == "editOriginalSystemDefaults" {
-                groups.add(sp.section, self.row("editOriginal", "", "Edit Original with PhotoCraft", RowKind::Custom));
-            }
-            if sp.key == "showExternalScriptWarning" {
-                let english = "Script File Access revoke read write file folder";
-                groups.add(sp.section, self.row(script_access::KEY, tl!("Script File Access"), english, RowKind::CustomRows));
-            }
-            if WARNING_DIALOGS.last() == Some(&sp.key) {
-                let english = "Reset All Warning Dialogs don't show again";
-                groups.add(sp.section, self.row(RESET_WARNINGS_KEY, "", english, RowKind::Custom));
-            }
+        if let Some(sp) = spec(key) {
+            return Some(self.spec_row(sp));
         }
-        if !transparency.rows.is_empty() {
-            transparency.rows.push(self.row(TRANSPARENCY_GRID_PREVIEW, "", "Transparency Grid Preview", RowKind::Custom));
-            groups.groups.push(transparency);
+        if let Some(&(key, button, words)) = OPTION_DIALOGS.iter().find(|d| d.0 == key) {
+            // The button's label in the interface's language and in English.
+            return Some(self.row(key, "", intern(format!("{} {button} {words}", tl!(button))), RowKind::Custom));
         }
-        if cat == PREF_CATEGORIES[0] {
-            let tools = self.row("prefsFile", "", "export import reset preferences", RowKind::Custom);
-            groups.add("", tools);
-        }
+        let (label, english, kind) = match key {
+            placement::PREFS_FILE_KEY => ("", "export import reset preferences reset all preferences", RowKind::Custom),
+            RESET_WARNINGS_KEY => ("", "Reset All Warning Dialogs don't show again", RowKind::Custom),
+            script_access::KEY => (tl!("Script File Access"), "Script File Access revoke read write file folder", RowKind::CustomRows),
+            "editOriginal" => ("", "Edit Original with PhotoCraft", RowKind::Custom),
+            TRANSPARENCY_GRID_PREVIEW => ("", "Transparency Grid Preview", RowKind::Custom),
+            _ => return None,
+        };
+        Some(self.row(key, label, english, kind))
+    }
+
+    /// The page `placed`: its sections, each a group of its rows.
+    fn page(&self, placed: &'static placement::Page) -> PageSpec<'_> {
+        let groups = placed
+            .sections
+            .iter()
+            .map(|section| {
+                let title = (!section.title.is_empty()).then(|| tl!(section.title));
+                GroupSpec::new(title, section.keys.iter().filter_map(|&key| self.placed_row(key)).collect())
+            })
+            .collect();
         // The id is the English category (the window's `selected`, `prefs_dialog::page`).
-        let mut page = PageSpec::new(cat, tl!(cat), Vec::new());
-        page.groups = groups.groups;
+        let mut page = PageSpec::new(placed.id, tl!(placed.id), Vec::new());
+        page.groups = groups;
         page
     }
 
@@ -374,10 +454,10 @@ impl Live<'_> {
         crate::original_editor::reset(self.app);
     }
 
-    /// Sets the UI-only rows of the categories `reset` names to their defaults.
+    /// Sets the UI-only rows whose keys `reset` names to their defaults.
     fn reset_ui_rows(&mut self, reset: impl Fn(&str) -> bool) {
         for (key, value) in super::default_ui_fields(&self.app.ui) {
-            if UI_FIELDS.iter().any(|&(k, c, _)| k == key && reset(c)) {
+            if reset(key) {
                 self.w.set_row(key, &json!(value));
             }
         }
@@ -398,6 +478,71 @@ impl Live<'_> {
                 self.set_color(&done.key, done.picked.color);
             }
         }
+        let _ = self.take_options_answer();
+    }
+
+    /// Opens the options dialog for `key` over Preferences and records its preference group and opening fields.
+    pub(super) fn open_options(&mut self, key: &str) {
+        if self.w.options_asked.as_ref().is_some_and(|asked| self.w.nested.stack().contains(asked.id)) {
+            return;
+        }
+        let Some(ctx) = self.app.ui_ctx.clone() else { return };
+        use crate::dialogs::{eyedropper, glyph_snap_options, pathfinder_options, perspective_options, pixel_snap_options};
+        let (group, opened) = match key {
+            "openEyedropperOptions" => ("eyedropper", Some(eyedropper::dialog(self.app, &ctx))),
+            "openPathfinderOptions" => ("pathfinder", Some(pathfinder_options::dialog(self.app, &ctx))),
+            "openPerspectiveGridOptions" => ("perspectiveWidget", perspective_options::dialog(self.app, &ctx)),
+            "openPixelSnapOptions" => ("pixelSnap", Some(pixel_snap_options::dialog(self.app, &ctx))),
+            "openGlyphSnapOptions" => ("glyphSnap", Some(glyph_snap_options::dialog(self.app, &ctx))),
+            _ => return,
+        };
+        if let Some((dialog, ok)) = opened {
+            let opening = dialog.fields().clone();
+            let id = self.w.nested.open(dialog.instance("preferences").held_ok());
+            self.w.options_asked = Some(OptionsAsked { id, group, opening, ok });
+        }
+    }
+
+    /// Sends changed fields to the options command and copies the accepted values into the Preferences draft.
+    /// A command error keeps the dialog open with the reason. Returns the result, or `None` if there is no OK to process.
+    pub(super) fn take_options_answer(&mut self) -> Option<Result<(), String>> {
+        let mut asked = self.w.options_asked.take()?;
+        let id = asked.id;
+        let verdict = self.w.nested.get_mut_by_id::<HostedParamDialog>(id).and_then(HostedParamDialog::take_ok).map(|mut answer| {
+            let opening = Value::Object(form::json_of(&[], &asked.opening));
+            let accepted = Value::Object(form::json_of(&[], &answer.fields));
+            let verdict = if let Some(Value::Object(changes)) = option_changes(Some(&opening), &accepted) {
+                answer.fields = form::fields_of(&[], &changes);
+                (asked.ok)(self.app, &answer).map(|()| self.merge_options(asked.group, &Value::Object(changes)))
+            } else {
+                Ok(())
+            };
+            if let Some(dialog) = self.w.nested.get_mut_by_id::<HostedParamDialog>(id) {
+                dialog.answer_ok(verdict.clone().map_err(Into::into));
+            }
+            verdict
+        });
+        if self.w.nested.take_by_id::<HostedParamDialog>(id).is_none() {
+            self.w.options_asked = Some(asked);
+        }
+        verdict
+    }
+
+    /// Copies the stored values of edited fields and whole-branch assignments into the draft and its baselines.
+    /// Other staged fields, including defaults staged by Reset All Preferences, remain staged.
+    fn merge_options(&mut self, key: &str, changes: &Value) {
+        let prefs = self.app.session.prefs.to_json();
+        let (Some(current), Some(mut draft)) = (prefs.get(key), self.w.draft.get::<Value>(key)) else { return };
+        let mut unchanged = current.clone();
+        remove_option_changes(&mut unchanged, changes);
+
+        // A touched group stages every supplied leaf. An empty baseline keeps the other leaves staged.
+        let mut source = if self.w.touched.remove(key) { Value::Null } else { self.w.source.get::<Value>(key).unwrap_or_default() };
+        overlay_group_changes(&mut draft, Some(&unchanged), current);
+        overlay_group_changes(&mut source, Some(&unchanged), current);
+        self.w.draft.set(key, &draft);
+        self.w.source.set(key, &source);
+        self.w.opened.set(key, &source);
     }
 
     /// A slider over `range` for the number row `key`, which writes `to_value` of its result.
@@ -428,7 +573,7 @@ impl Live<'_> {
 
 impl PreferencesModel for Live<'_> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        let mut pages: Vec<PageSpec<'_>> = PREF_CATEGORIES.iter().map(|&cat| self.page(cat)).collect();
+        let mut pages: Vec<PageSpec<'_>> = placement::PREF_PLACEMENT.iter().map(|placed| self.page(placed)).collect();
         // Language Packs after Hyphenation: a page of its own, which installs and removes at once (nothing waits for
         // OK, and there is nothing to reset).
         let packs = PageSpec::custom(crate::language_packs::PAGE, tl!(crate::language_packs::PAGE))
@@ -462,6 +607,13 @@ impl PreferencesModel for Live<'_> {
     }
 
     fn custom_row(&mut self, ui: &mut egui::Ui, key: &str) -> bool {
+        if let Some(&(_, button, _)) = OPTION_DIALOGS.iter().find(|d| d.0 == key) {
+            if Button::new(tl!(button)).show(ui).clicked() {
+                self.open_options(key);
+            }
+            // Nothing of the draft changes: the dialog applies its own options.
+            return false;
+        }
         match key {
             "uiScaling" => self.slider(ui, key, 0.75..=2.0, 0.05, Some(UnitKind::Times), |v| json!(v)),
             "anchorSize" => self.slider(ui, key, 1.0..=7.0, 1.0, None, |v| json!(v.round() as i64)),
@@ -492,7 +644,7 @@ impl PreferencesModel for Live<'_> {
                 }
                 false
             }
-            "prefsFile" => {
+            placement::PREFS_FILE_KEY => {
                 let (mut export, mut import, mut reset) = (false, false, false);
                 let web = crate::io::is_web(self.app);
                 Row::new().wrap(true).show(ui, |ui, _| {
@@ -501,7 +653,7 @@ impl PreferencesModel for Live<'_> {
                     if !web {
                         import = Button::new(tl!("Import Preferences…")).show(ui).clicked();
                     }
-                    reset = Button::new(tl!("Reset Preferences")).show(ui).clicked();
+                    reset = Button::new(tl!("Reset All Preferences…")).show(ui).clicked();
                 });
                 if export {
                     super::export_preferences(self.app);
@@ -536,12 +688,14 @@ impl PreferencesModel for Live<'_> {
         false
     }
 
+    /// Reset Section: the rows the page shows (its [`placement`]) take their defaults, the ones this platform hides
+    /// included. A preference shown on another page than its category's is reset there.
     fn reset_page(&mut self, page: &str) {
-        let keys: Vec<&str> = PREF_SPECS.iter().filter(|s| s.category == page && !UNREAD.contains(&s.key)).map(|s| s.key).collect();
-        self.w.reset_keys(keys);
-        self.reset_ui_rows(|c| c == page);
+        let Some(placed) = placement::page(page) else { return };
+        self.w.reset_keys(placed.keys().filter(|key| !UNREAD.contains(key)));
+        self.reset_ui_rows(|key| placed.keys().any(|k| k == key));
         // The Edit Original row of its page.
-        if spec("editOriginalSystemDefaults").is_some_and(|s| s.category == page) {
+        if placed.keys().any(|k| k == "editOriginal") {
             crate::original_editor::reset(self.app);
         }
     }
@@ -581,6 +735,15 @@ impl PreferencesDraft for Live<'_> {
                     && (k != "keyHoldDelay"
                         || self.w.explicitly_edited(k)
                         || current.get(k).and_then(Value::as_f64) == self.w.source.get::<Value>(k).as_ref().and_then(Value::as_f64))
+            })
+            .map(|(key, mut value)| {
+                if PREF_GROUPS.contains(&key.as_str()) && !self.w.touched.contains(&key) {
+                    let source = self.w.source.get::<Value>(&key);
+                    let mut staged = Value::Null;
+                    overlay_group_changes(&mut staged, source.as_ref(), &value);
+                    value = staged;
+                }
+                (key, value)
             })
             .collect();
         let values: Map<String, Value> =

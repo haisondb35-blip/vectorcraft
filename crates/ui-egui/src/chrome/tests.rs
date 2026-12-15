@@ -3309,7 +3309,7 @@ fn a_selected_path_keeps_the_inline_fields_after_its_detail_and_opacity() {
 }
 
 /// With type selected, the Character and Paragraph groups leave the Control bar before Opacity and the Style group: at
-/// every width that shows the Character group, Opacity, Recolor Artwork and the Style picker show too, the Paragraph
+/// every width that shows the Character group, Opacity, Recolor Artwork and the Style chip show too, the Paragraph
 /// group leaves before the Character group, the Align buttons leave before the Paragraph group, and some width shows
 /// Opacity without them.
 #[test]
@@ -4049,11 +4049,11 @@ fn style_face(bar: &mut Shown, textures: &mut std::collections::HashMap<egui::Te
     face
 }
 
-/// The Control bar's Style picker is a swatch of the style the selection is linked to: the field shows that style's
+/// The Control bar's Style chip is a swatch of the style the selection is linked to: the chip shows that style's
 /// thumbnail, and white once the selection is linked to no style. It paints no style's name, and it keeps its width
 /// whether the selection is linked or not and when a style with a long name is added.
 #[test]
-fn the_control_bar_style_picker_is_a_swatch_of_the_linked_style() {
+fn the_control_bar_style_chip_is_a_swatch_of_the_linked_style() {
     crate::i18n::set_current(crate::i18n::Lang::EN);
     let mut app = crate::VectorcraftApp::new(Session::new(), Default::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
@@ -4248,8 +4248,12 @@ fn control_bar_panel_links_open_anchored_popovers() {
     let style_link = caption(&bar, "Style:").expect("Style: link");
     assert!(bar.find("Break Link to Graphic Style").is_none(), "Graphic Styles popover starts closed");
     bar.click_on(&style_link).settle();
-    let break_link = bar.find("Break Link to Graphic Style").unwrap_or_else(|| panic!("Graphic Styles popover opens: {:?}", bar.names()));
-    assert_anchored(&bar, &style_link, &break_link, "Style:");
+    assert!(bar.find("Break Link to Graphic Style").is_some(), "Graphic Styles popover opens: {:?}", bar.names());
+    // The footer's buttons sit at the popover's ends, so the popover itself is checked against the link.
+    let tree = bar.tree();
+    let popover = bar.fixture.by_role(Role::DIALOG).into_iter().find(|t| tree.name_of(t.node) == Some("Graphic Styles"));
+    let popover = popover.unwrap_or_else(|| panic!("the Graphic Styles popover is a dialog: {:?}", bar.names()));
+    assert_anchored(&bar, &style_link, &popover, "Style:");
     bar.click_on(&style_link).settle();
     assert!(bar.find("Break Link to Graphic Style").is_none(), "a second click closes Graphic Styles");
 }
@@ -4320,6 +4324,183 @@ fn control_bar_swatch_popovers_fit_their_swatches() {
         }
         assert!((heights[0] - heights[1]).abs() < 1.0, "{chip}: a taller window leaves the popover's height alone: {heights:?}");
     }
+}
+
+/// The Control bar over a document with one selected rectangle, in a window with room for every member.
+fn style_bar() -> Shown {
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    let mut app = crate::VectorcraftApp::new(Session::new(), Default::default());
+    app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
+    let id = app.run("shape.rectangle", json!({"x": 10, "y": 10, "width": 30, "height": 20})).unwrap()["id"].clone();
+    app.run("select.set", json!({ "ids": [id] })).unwrap();
+    let mut bar = control_shown(app);
+    bar.room(egui::vec2(2400.0, 900.0)).settle();
+    bar
+}
+
+/// The Style chip after the "Style:" link: the button named Graphic Styles, not its popover or the panel and the style
+/// browser inside it, which carry the same name.
+fn style_chip(bar: &Shown) -> Target {
+    let tree = bar.tree();
+    tree.keys()
+        .into_iter()
+        .filter(|key| tree.name_of(*key) == Some("Graphic Styles") && tree.role_of(*key) == Some(Role::BUTTON))
+        .find_map(|key| bar.fixture.target(key))
+        .expect("the Style chip is shown")
+}
+
+/// The open popovers of the Style link and chip.
+fn style_popovers(bar: &Shown) -> Vec<egui::Rect> {
+    let tree = bar.tree();
+    bar.fixture.by_role(Role::DIALOG).into_iter().filter(|t| tree.name_of(t.node) == Some("Graphic Styles")).map(|t| t.rect).collect()
+}
+
+/// The Style link and the Style chip open the same popover, the Graphic Styles panel with its footer, under the chip.
+/// A second click on either closes it, and a press and click on the other one leaves it open where it is.
+#[test]
+fn the_style_link_and_chip_open_one_popover() {
+    let mut bar = style_bar();
+    let (link, chip) = (caption(&bar, "Style:").expect("the Style: link"), style_chip(&bar));
+    let mut opened = Vec::new();
+    for (name, first, other) in [("link", &link, &chip), ("chip", &chip, &link)] {
+        assert!(style_popovers(&bar).is_empty(), "{name}: the popover starts closed");
+        bar.click_on(first).settle();
+        let shown = style_popovers(&bar);
+        assert_eq!(shown.len(), 1, "{name}: one popover opens: {:?}", bar.names());
+        for control in ["Break Link to Graphic Style", "New Graphic Style (Alt-click to name it)"] {
+            let button = bar.find(control).unwrap_or_else(|| panic!("{name}: the panel's footer shows {control}: {:?}", bar.names()));
+            assert!(shown[0].contains_rect(button.rect), "{name}: {control} {:?} sits inside the popover {shown:?}", button.rect);
+        }
+        assert!(shown[0].top() >= chip.rect.bottom() - 2.0, "{name}: the popover {shown:?} opens below the chip {:?}", chip.rect);
+        assert!((shown[0].left() - chip.rect.left()).abs() < 1.0, "{name}: the popover {shown:?} starts where the chip {:?} does", chip.rect);
+        opened.push(shown.clone());
+
+        bar.fixture.press(other);
+        assert_eq!(style_popovers(&bar), shown, "{name}: a press on the other control leaves the popover as it is");
+        bar.fixture.release(other);
+        bar.advance(1.0).settle();
+        assert_eq!(style_popovers(&bar), shown, "{name}: a click on the other control leaves the popover open in place");
+        bar.click_on(other).advance(1.0).settle();
+        assert!(style_popovers(&bar).is_empty(), "{name}: a second click on that control closes it");
+
+        bar.click_on(first).settle();
+        bar.click_on(first).advance(1.0).settle();
+        assert!(style_popovers(&bar).is_empty(), "{name}: a second click on the control that opened it closes it");
+    }
+    assert_eq!(opened[0], opened[1], "the link and the chip open the popover at one place and size");
+}
+
+/// A click outside the popover and Escape close it, and Enter on the focused chip opens it again.
+#[test]
+fn the_style_popover_closes_outside_and_opens_by_key() {
+    let mut bar = style_bar();
+    let chip = style_chip(&bar);
+    bar.click_on(&chip).settle();
+    bar.click_at(egui::pos2(1200.0, 850.0)).advance(1.0).settle();
+    assert!(style_popovers(&bar).is_empty(), "a press outside closes the popover");
+    // It is closed for both controls: one click on either opens it.
+    bar.click_on(&chip).settle();
+    assert_eq!(style_popovers(&bar).len(), 1, "a click after a close outside opens it");
+    bar.key(egui::Key::Escape).advance(1.0).settle();
+    assert!(style_popovers(&bar).is_empty(), "Escape closes the popover");
+    bar.key(egui::Key::Enter).settle();
+    assert_eq!(style_popovers(&bar).len(), 1, "Enter on the chip, which has the focus again, opens it");
+}
+
+/// Escape gives the keyboard focus back to the control whose click opened the popover. A popover that is open when the
+/// selection goes away, and the Style controls with it, stays closed once art is selected again.
+#[test]
+fn the_style_popover_gives_focus_back_and_closes_with_its_controls() {
+    let mut bar = style_bar();
+    let link = caption(&bar, "Style:").expect("the Style: link");
+    bar.click_on(&link).settle();
+    assert_eq!(style_popovers(&bar).len(), 1, "the link opens the popover");
+    bar.key(egui::Key::Escape).advance(1.0).settle();
+    assert!(style_popovers(&bar).is_empty(), "Escape closes the popover");
+    let link = caption(&bar, "Style:").expect("the Style: link");
+    assert_eq!(bar.tree().focused_key(), link.node, "Escape gives the focus back to the link that opened the popover");
+
+    bar.click_on(&link).settle();
+    assert_eq!(style_popovers(&bar).len(), 1, "the link opens the popover again");
+    let selected = bar.app().session.active().unwrap().selection.objects.clone();
+    bar.app().run("select.set", json!({ "ids": [] })).unwrap();
+    bar.settle();
+    assert!(caption(&bar, "Style:").is_none() && style_popovers(&bar).is_empty(), "with nothing selected the Style controls go");
+    bar.app().run("select.set", json!({ "ids": selected })).unwrap();
+    bar.settle();
+    assert!(caption(&bar, "Style:").is_some(), "selecting the art again shows the Style controls");
+    assert!(style_popovers(&bar).is_empty(), "the popover stays closed until a click opens it");
+}
+
+#[test]
+fn both_style_controls_announce_the_same_open_state() {
+    let mut bar = style_bar();
+    let link = caption(&bar, "Style:").expect("the Style: link");
+    let assert_state = |bar: &Shown, open| {
+        let tree = bar.tree();
+        for target in [caption(bar, "Style:").expect("the Style: link"), style_chip(bar)] {
+            assert_eq!(tree.has_popup_of(target.node), Some(craft::ui::contract::PopupKind::Dialog));
+            assert_eq!(tree.expanded_of(target.node), Some(open));
+        }
+    };
+    assert_state(&bar, false);
+    bar.click_on(&link).settle();
+    assert_state(&bar, true);
+    bar.key(egui::Key::Escape).advance(1.0).settle();
+    assert_state(&bar, false);
+}
+
+/// AccessKit Collapse on either Style control closes the popover, whichever control opened it.
+#[test]
+fn collapse_on_either_style_control_closes_the_popover() {
+    use craft::ui::testing::focus::AccessActionKind;
+    let mut bar = style_bar();
+    for (opens, collapses) in [("link", "chip"), ("chip", "link"), ("link", "link"), ("chip", "chip")] {
+        let control = |bar: &Shown, name: &str| if name == "link" { caption(bar, "Style:").expect("the Style: link") } else { style_chip(bar) };
+        let opener = control(&bar, opens);
+        bar.click_on(&opener).settle();
+        assert_eq!(style_popovers(&bar).len(), 1, "a click on the {opens} opens the popover");
+        let target = control(&bar, collapses);
+        assert!(
+            bar.tree().declares_key(target.node, craft::ui::testing::access::Declared::Collapse),
+            "the {collapses} offers Collapse while the popover is open"
+        );
+        bar.fixture.access(AccessActionKind::Collapse, &target);
+        bar.advance(1.0).settle();
+        assert!(style_popovers(&bar).is_empty(), "Collapse on the {collapses} closes the popover the {opens} opened");
+    }
+}
+
+/// The Graphic Styles popover is as tall as its styles and footer: a taller window leaves its height alone. A style
+/// clicked in it applies to the selection at once, in one undo step, and the popover stays open.
+#[test]
+fn the_style_popover_fits_its_styles_and_applies_one_at_once() {
+    let mut bar = style_bar();
+    let (link, chip) = (caption(&bar, "Style:").expect("the Style: link"), style_chip(&bar));
+    let mut heights = Vec::new();
+    for tall in [900.0, 1800.0] {
+        bar.room(egui::vec2(2400.0, tall)).settle();
+        bar.click_on(&link).settle();
+        heights.push(style_popovers(&bar)[0].height());
+        bar.click_on(&link).advance(1.0).settle();
+    }
+    assert!((heights[0] - heights[1]).abs() < 1.0, "a taller window leaves the popover's height alone: {heights:?}");
+
+    bar.click_on(&chip).settle();
+    let (name, before) = {
+        let app = bar.app();
+        let st = app.session.active().unwrap();
+        let style = st.doc.graphic_styles.iter().find(|g| g.name != vectorcraft_doc::DEFAULT_GRAPHIC_STYLE).expect("a new document has styles");
+        (style.name.clone(), st.history.undo.len())
+    };
+    bar.click(&name).settle();
+    {
+        let app = bar.app();
+        let linked = app.session.selection_graphic_style().map(|(g, linked)| (g.name.clone(), linked));
+        assert_eq!(linked, Some((name, true)), "the clicked style is applied");
+        assert_eq!(app.session.active().unwrap().history.undo.len(), before + 1, "in one undo step");
+    }
+    assert_eq!(style_popovers(&bar).len(), 1, "the popover stays open");
 }
 
 /// The Stroke popover that the Control bar's Stroke: link and the Properties panel's Stroke link open is as wide as a
@@ -4547,4 +4728,62 @@ fn the_control_bar_s_closed_width_profile_paints_the_selected_profile() {
     for (side, end) in [("left", left), ("right", right)] {
         assert!(middle < 0.5 * end, "the custom center thickness {middle} is at least half the {side} end thickness {end}");
     }
+}
+
+/// User Interface › Regular-width Tab Titles: with a condensed tab-title face in the interface fonts, the document tabs
+/// are narrower with the preference off (the default) than on, and turning it off again narrows them back. Large Tabs
+/// keep their widths either way. Without the condensed face, the preference has no visible effect.
+/// Source Sans 3 Semibold stands in for the condensed face.
+#[test]
+fn regular_width_tab_titles_widens_the_document_tabs() {
+    use craft::ui::fonts::{EmbeddedFace, Family, I18nScripts, SEMIBOLD, UiFonts};
+    const TAB: EmbeddedFace = EmbeddedFace {
+        family: "Source Sans 3",
+        style: "Semibold",
+        scripts: &["Latn"],
+        bytes: include_bytes!("../../../../assets/fonts/SourceSans3-Semibold.ttf"),
+        index: 0,
+        role: Some("tab"),
+    };
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    let mut app = crate::VectorcraftApp::new(Session::new(), Default::default());
+    app.run("file.new", json!({"width": 100, "height": 100, "name": "Poster draft one"})).unwrap();
+    app.run("file.new", json!({"width": 100, "height": 100, "name": "Second sheet"})).unwrap();
+    let mut bar = Shown::new(app, egui::vec2(1600.0, 200.0), tabs_with_views);
+    let fonts = |faces: &[EmbeddedFace]| {
+        let semibold = Family::named(SEMIBOLD).weight(600);
+        UiFonts::new(&I18nScripts).craft_faces(vectorcraft_text::INTERFACE_FACES).craft_faces(faces).family(semibold)
+    };
+    fonts(&[TAB]).install(bar.fixture.ctx());
+    let read = |bar: &mut Shown| -> Vec<f32> {
+        bar.settle();
+        bar.fixture.by_role(Role::TAB).iter().map(|tab| tab.rect.width()).collect()
+    };
+    let widths = |bar: &mut Shown, key: &str, on: bool| {
+        bar.app().run("prefs.set", json!({"key": key, "value": on})).unwrap();
+        read(bar)
+    };
+    let default = read(&mut bar);
+    let condensed = widths(&mut bar, "regularWidthTabTitles", false);
+    let regular = widths(&mut bar, "regularWidthTabTitles", true);
+    let back = widths(&mut bar, "regularWidthTabTitles", false);
+    assert_eq!(condensed.len(), 2, "both document tabs are shown: {condensed:?}");
+    assert_eq!(default.len(), condensed.len(), "the same number of tabs are shown by default: {default:?}");
+    for at in 0..2 {
+        assert!((default[at] - condensed[at]).abs() < 0.01, "tab {at} has its condensed width by default: {default:?} vs {condensed:?}");
+        assert!(condensed[at] < regular[at], "tab {at} widens for a regular-width title: {condensed:?} vs {regular:?}");
+        assert!((back[at] - condensed[at]).abs() < 0.01, "turning the preference off narrows tab {at} back: {back:?} vs {condensed:?}");
+    }
+    let large = widths(&mut bar, "largeTabs", true);
+    let large_regular = widths(&mut bar, "regularWidthTabTitles", true);
+    assert_eq!(large.len(), 2, "both large tabs are shown: {large:?}");
+    for at in 0..2 {
+        assert!((large[at] - large_regular[at]).abs() < 0.01, "large tab {at} keeps its width: {large:?} vs {large_regular:?}");
+    }
+
+    fonts(&[]).install(bar.fixture.ctx());
+    let without_face = widths(&mut bar, "largeTabs", false);
+    let fallback = widths(&mut bar, "regularWidthTabTitles", false);
+    assert_eq!(fallback, without_face, "both settings use the label face when the condensed face is absent");
+    assert_eq!(fallback, regular, "the fallback widths match the regular-width titles");
 }

@@ -43,6 +43,7 @@ pub mod plugin_panel;
 pub(crate) mod popup_view;
 pub mod preflight;
 pub mod properties;
+pub mod repeater;
 pub mod retype;
 pub mod script_console;
 pub mod separations;
@@ -609,6 +610,7 @@ pub fn show_icon_panel(app: &mut VectorcraftApp, ui: &mut Ui, id: &str) {
         "brushes" => brushes::show(app, ui),
         "symbols" => symbols::show(app, ui),
         "patternOptions" => pattern_options::show(app, ui),
+        repeater::ID => repeater::show(app, ui),
         "imageTrace" => image_trace::show(app, ui),
         "openType" => opentype::show(app, ui),
         "docInfo" => doc_info::show(app, ui),
@@ -1005,14 +1007,23 @@ pub(crate) fn stroke_mixed(app: &VectorcraftApp, ctx: &egui::Context) -> StrokeM
     }
 }
 
-/// Opacity and blend mode as the Transparency panel and Control bar show them: the Appearance
-/// panel's active item's, else the first picked gradient mesh point's opacity (which
+/// Opacity and blend mode as the Transparency panel and Control bar show them. The masked object
+/// takes precedence during mask editing. Type paths without
+/// an active row have no object transparency to edit. Otherwise: the Appearance
+/// panel's active item's (including a selected type path's own row), else the first picked gradient mesh point's opacity (which
 /// `transparency.set` changes then) with its object's blend mode, else the first selected object's.
 pub(crate) fn current_transparency(app: &VectorcraftApp) -> Option<(f32, BlendMode)> {
-    let n = first_node(app)?;
-    if let Some(it) = app.session.appearance_item().and_then(|i| n.appearance.items.get(i)) {
-        return Some((it.opacity(), it.blend()));
+    if app.session.active().is_some_and(|st| st.doc.mask_edit.is_some()) {
+        let info = app.session.transparency_info();
+        return info.opacity.zip(info.blend).map(|(opacity, blend)| ((opacity / 100.0) as f32, blend));
     }
+    if let Some(values) = app.session.appearance_item_transparency() {
+        return Some(values);
+    }
+    if app.session.active().is_some_and(|st| st.doc.mask_edit.is_none() && st.selection.is_type_paths()) {
+        return None;
+    }
+    let n = first_node(app)?;
     let picked = app.session.mesh_points_picked().and_then(|points| {
         let (id, v) = points.first()?;
         let d = &app.session.active()?.doc;
@@ -1029,16 +1040,16 @@ pub(crate) fn current_transparency(app: &VectorcraftApp) -> Option<(f32, BlendMo
 /// Undo or Redo and other rollbacks (`DocState::rollbacks`) replaced its content (after which a node id can name
 /// another object), the selected objects (or the object targeted in the Layers panel) in id order, and the selected
 /// symbol part. A field with an unfinished value drops it when these change, and keeps it when the same objects are
-/// selected in another order.
-pub(crate) type SelectionTarget = (Option<(u64, u64, u64, u64)>, Vec<NodeId>, Option<(NodeId, Vec<u32>)>);
+/// selected in another order. Switching between whole objects and their type paths changes the target.
+pub(crate) type SelectionTarget = (Option<(u64, u64, u64, u64)>, Vec<NodeId>, Option<(NodeId, Vec<u32>)>, bool);
 
 /// The [`SelectionTarget`] of the active document.
 pub(crate) fn selection_target(app: &VectorcraftApp) -> SelectionTarget {
-    let Some(st) = app.session.active() else { return (None, vec![], None) };
+    let Some(st) = app.session.active() else { return (None, vec![], None, false) };
     let part = st.selection.symbol_part.as_ref().map(|p| (p.instance, p.path.clone()));
     let mut subjects = st.selection.subjects().to_vec();
     subjects.sort_unstable();
-    (Some((st.uid, st.reverts, st.history_restores, st.rollbacks)), subjects, part)
+    (Some((st.uid, st.reverts, st.history_restores, st.rollbacks)), subjects, part, st.selection.is_type_paths())
 }
 
 /// What the Transparency panel's and the Control bar's Opacity fields edit, as their edit target: the
@@ -1072,33 +1083,157 @@ pub(crate) fn active_paint(app: &VectorcraftApp) -> Paint {
 /// when the selected objects' paints differ, and the stroke as a ring.
 pub(crate) fn proxy_wells(app: &VectorcraftApp, ctx: &egui::Context) -> [PairWell; 2] {
     let (fill, stroke) = current_paints(app);
-    let mixed = mixed_paints(app, ctx);
+    paint_wells(&fill, &stroke, mixed_paints(app, ctx))
+}
+
+/// The Fill and Stroke wells of `fill` and `stroke`, each "?" where `mixed` (the fill's and the stroke's) holds.
+fn paint_wells(fill: &Paint, stroke: &Paint, mixed: (bool, bool)) -> [PairWell; 2] {
     let well = |label: &'static str, paint: &Paint, mixed: bool| {
         PairWell::paint(label, if mixed { Mixed::Mixed } else { Mixed::Same(well_paint(paint, &|_| None)) })
     };
-    [well(tl!("Fill"), &fill, mixed.0), well(tl!("Stroke"), &stroke, mixed.1).ring(true)]
+    [well(tl!("Fill"), fill, mixed.0), well(tl!("Stroke"), stroke, mixed.1).ring(true)]
 }
 
-/// The Fill/Stroke proxy: fill and stroke wells ([`proxy_wells`]), the active one in front, with
-/// the Swap and Default buttons. Its clicks run commands ([`proxy_events`]); a paint dropped on a
-/// well that is not "?" paints that proxy.
+/// The Fill/Stroke proxy ([`draw_proxy`]), whose clicks and drops run at once ([`run_proxy`]).
 pub(crate) fn proxy(app: &mut VectorcraftApp, ui: &mut Ui) {
-    let (fill, stroke) = current_paints(app);
-    let mixed = mixed_paints(app, ui.ctx());
-    let wells = proxy_wells(app, ui.ctx());
-    let active = if app.session.fill_active { Well::Primary } else { Well::Secondary };
-    let current = app.session.active().map(|st| (st.uid, st.reverts));
-    let out = SwatchPair::new(tl!("Fill and Stroke"), wells, Bind::given(active))
-        .swap_button(tl!("Swap Fill and Stroke"))
-        .default_button(tl!("Default Fill and Stroke"))
-        .popover(false)
-        .drags([Some(PanelDrag::paint_from(fill, current.map(|c| c.0))), Some(PanelDrag::paint_from(stroke, current.map(|c| c.0)))])
-        .accepts(move |well, drag| takes_drop(mixed, well, drag) && !drag.stale_rows(current))
-        .show(ui);
-    proxy_events(app, &out);
+    let out = draw_proxy(app, ui);
+    run_proxy(app, &out);
+}
+
+/// Draws the Fill/Stroke wells, with the active well in front, and the Swap and Default buttons. The caller can
+/// draw the pair while borrowing the app, then apply its actions with [`run_proxy`].
+pub(crate) fn draw_proxy(app: &VectorcraftApp, ui: &mut Ui) -> SwatchPairOutput<PanelDrag> {
+    let mut picks = Vec::new();
+    let props = ProxyInputs::of(app, ui.ctx(), &mut picks, false, false);
+    draw_proxy_inputs(&props, ui)
+}
+
+/// Runs what [`draw_proxy`] reported: its clicks run commands ([`proxy_events`]), and a paint dropped on a well that
+/// is not "?" paints that proxy.
+pub(crate) fn run_proxy(app: &mut VectorcraftApp, out: &SwatchPairOutput<PanelDrag>) {
+    proxy_events(app, out);
     if let Some((well, drag)) = &out.dropped {
         drop_paint(app, *well, drag);
     }
+}
+
+/// The Fill/Stroke proxy of [`proxy`], replayed while what it shows ([`ProxyInputs`]) holds still and nothing reaches
+/// it (`MemoView`): the Tools panel shows it under the tools in every frame. `id` is the view's id among the memoized
+/// views of its scroll area. Scrolled out of view, it still runs or replays, so its accessibility nodes stay. With
+/// `fill_width` (a Tools rail of two or more columns) its wells grow to take the width `ui` offers.
+pub(crate) fn proxy_replayed(app: &mut VectorcraftApp, ui: &mut Ui, id: &'static str, fill_width: bool) {
+    let mut picks = Vec::new();
+    let props = ProxyInputs::of(app, ui.ctx(), &mut picks, true, fill_width);
+    let _ = craft::ui::contract::MemoView::new(id, props, show_proxy).shown_out_of_view().show(ui);
+    proxy_picks(app, picks);
+}
+
+/// What a Fill/Stroke proxy shows and reads: the fill's and stroke's paints, whether each is "?", which one is active,
+/// and the active document its drags come from and its drops go to.
+#[derive(craft::ui::contract::MemoProps)]
+struct ProxyInputs<'a> {
+    /// The fill and the stroke as `Debug` writes them, which differ whenever the paints differ; empty for a proxy that
+    /// is not memoized ([`proxy`]), which has no key.
+    paints: String,
+    #[memo_props(covered_by = "paints", reason = "written out in full in paints")]
+    fill: Paint,
+    #[memo_props(covered_by = "paints", reason = "written out in full in paints")]
+    stroke: Paint,
+    /// The color settings the wells convert the paints with ([`color_key`]); 0 for a proxy that is not memoized.
+    color: u64,
+    /// The selected objects' fills differ ("?").
+    fill_mixed: bool,
+    /// The selected objects' strokes differ ("?").
+    stroke_mixed: bool,
+    /// The fill is the active proxy.
+    fill_active: bool,
+    /// The active document's `uid` and `reverts`, which mark the drags and test the drops.
+    current: Option<[u64; 2]>,
+    #[memo_props(hash = "an interface language: an index into the languages offered")]
+    lang: crate::i18n::Lang,
+    /// The wells grow to take the width the proxy is offered (a Tools rail of two or more columns).
+    fill_width: bool,
+    /// What the proxy reported in the pass.
+    picked: craft::ui::contract::Outbox<'a, ProxyPick>,
+}
+
+impl<'a> ProxyInputs<'a> {
+    /// The proxy's inputs as `app` has them, reporting into `picks`; `keyed` fills the inputs only a memoized proxy
+    /// reads (`paints` and `color`); `fill_width` grows the wells to the width the proxy is offered.
+    fn of(app: &VectorcraftApp, ctx: &egui::Context, picks: &'a mut Vec<ProxyPick>, keyed: bool, fill_width: bool) -> ProxyInputs<'a> {
+        let (fill, stroke) = current_paints(app);
+        let (fill_mixed, stroke_mixed) = mixed_paints(app, ctx);
+        let (paints, color) = if keyed { (format!("{fill:?}\n{stroke:?}"), color_key()) } else { (String::new(), 0) };
+        ProxyInputs {
+            paints,
+            fill,
+            stroke,
+            color,
+            fill_mixed,
+            stroke_mixed,
+            fill_active: app.session.fill_active,
+            current: app.session.active().map(|st| [st.uid, st.reverts]),
+            lang: crate::i18n::current(),
+            fill_width,
+            picked: craft::ui::contract::Outbox::new(picks),
+        }
+    }
+}
+
+/// What a Fill/Stroke proxy reported in a pass.
+enum ProxyPick {
+    /// A command its clicks run ([`proxy_commands`]).
+    Command(&'static str, Value),
+    /// A paint dropped on a well.
+    Dropped(Well, Box<PanelDrag>),
+}
+
+/// The Fill/Stroke proxy from [`ProxyInputs`].
+fn show_proxy(p: &mut ProxyInputs<'_>, ui: &mut Ui) {
+    #[cfg(test)]
+    PROXY_RUNS.with(|n| n.set(n.get() + 1));
+    let out = draw_proxy_inputs(p, ui);
+    for (cmd, params) in proxy_commands(out.activated.then_some(out.active), out.double_clicked, out.swap, out.defaults) {
+        p.picked.send(ProxyPick::Command(cmd, params));
+    }
+    if let Some((well, drag)) = out.dropped {
+        p.picked.send(ProxyPick::Dropped(well, Box::new(drag)));
+    }
+}
+
+/// Draws the proxy from the same inputs for deferred actions and replayed views.
+fn draw_proxy_inputs(p: &ProxyInputs<'_>, ui: &mut Ui) -> SwatchPairOutput<PanelDrag> {
+    let mixed = (p.fill_mixed, p.stroke_mixed);
+    let wells = paint_wells(&p.fill, &p.stroke, mixed);
+    let active = if p.fill_active { Well::Primary } else { Well::Secondary };
+    let current = p.current.map(|[uid, reverts]| (uid, reverts));
+    let source = current.map(|c| c.0);
+    SwatchPair::new(tl!("Fill and Stroke"), wells, Bind::given(active))
+        .swap_button(tl!("Swap Fill and Stroke"))
+        .default_button(tl!("Default Fill and Stroke"))
+        .popover(false)
+        .fill_width(p.fill_width)
+        .drags([Some(PanelDrag::paint_from(p.fill.clone(), source)), Some(PanelDrag::paint_from(p.stroke.clone(), source))])
+        .accepts(move |well, drag| takes_drop(mixed, well, drag) && !drag.stale_rows(current))
+        .show(ui)
+}
+
+/// Runs what a Fill/Stroke proxy reported, in order.
+fn proxy_picks(app: &mut VectorcraftApp, picks: Vec<ProxyPick>) {
+    for pick in picks {
+        match pick {
+            ProxyPick::Command(cmd, params) => {
+                app.run(cmd, params).ok();
+            }
+            ProxyPick::Dropped(well, drag) => drop_paint(app, well, &drag),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread drew the memoized Fill/Stroke proxy ([`show_proxy`]).
+    pub(crate) static PROXY_RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Runs what a Fill/Stroke proxy reported this pass ([`proxy_commands`]): this proxy's, or the
