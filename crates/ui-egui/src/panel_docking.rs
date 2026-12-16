@@ -44,8 +44,10 @@ use crate::toolbar::Owner;
 
 /// The panel that holds the document area. It never moves, floats, closes or takes tabs.
 pub(crate) const CANVAS: &str = "canvas";
-/// The narrowest a panel other than the canvas is drawn, docked or floating.
+/// The common minimum width of a docked or floating panel.
 pub(crate) const PANEL_MIN_WIDTH: f32 = 220.0;
+/// Appearance needs room for the row label beside its swatch and stroke weight, including the spaces between them.
+pub(crate) const APPEARANCE_MIN_WIDTH: f32 = 232.0;
 /// The panels that show rows of a list above a footer of buttons.
 pub(crate) const LIST_PANELS: &[&str] = &["swatches", "appearance", "artboards", "history", "variables"];
 /// The least body height of a [`LIST_PANELS`] panel, docked or floating: room for its footer and a few rows. This is
@@ -83,6 +85,8 @@ pub(crate) struct Runtime {
     rails: Tracked<BTreeSet<PanelKey>>,
     /// What each tool rail of the layout reads across passes, by its panel.
     pub(crate) rail_models: HashMap<String, crate::toolbar::RailModel>,
+    /// Automatic tool strip closures requested during the dock pass.
+    pub(crate) pending_strip_closures: Vec<String>,
     /// A panel just floated out of a tool rail, whose window takes over the held press on the next
     /// pass, with the pointer at this point inside it ([`continue_move`]).
     hand_over: Option<(String, egui::Vec2)>,
@@ -1305,12 +1309,13 @@ impl PanelSpecs<String> for Specs {
         if panel == CANVAS {
             return spec.canvas();
         }
-        // A toolbar's column is as wide as its grid's steps; every other panel is at least PANEL_MIN_WIDTH wide, and a
+        // A toolbar's column is as wide as its grid's steps; other panels use their minimum width, and a
         // list panel at least LIST_PANEL_MIN_HEIGHT tall.
         let height = if LIST_PANELS.contains(&panel.as_str()) { LIST_PANEL_MIN_HEIGHT } else { 0.0 };
+        let width = if panel == "appearance" { APPEARANCE_MIN_WIDTH } else { PANEL_MIN_WIDTH };
         let spec = match self.grids.iter().find(|(rail, _)| rail == panel) {
             Some((_, grid)) => spec.grid(*grid),
-            None => spec.limits(SizeLimits::at_least(egui::vec2(PANEL_MIN_WIDTH, height))),
+            None => spec.limits(SizeLimits::at_least(egui::vec2(width, height))),
         };
         let spec = if panel == "color" { spec.flyout_growth(self.color_growth) } else { spec };
         let icon = crate::state::rail_panel(panel)
@@ -1376,11 +1381,18 @@ impl DockPanels<String> for Panels<'_> {
         // A rail shares its column with nothing, so its group is the rail alone. Its view draws
         // the Edit Toolbar drawer while the drawer targets it.
         let owner = panels.iter().find_map(|p| rail_owner(&self.app.ui, p))?;
-        // A floating toolbar's OS window runs a pass of its own, as a floating panel's does.
-        if matches!(at, GroupAt::Show(_)) && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+        // A floating toolbar draws during size measurement and again in its own window. Only the
+        // real run may consume keys; measuring leaves the same Escape ready for the real run.
+        let native =
+            matches!(at, GroupAt::Show(_)) && ui.ctx().viewport_id() != egui::ViewportId::ROOT && !craft::ui::runtime::measure::active(ui.ctx());
+        if native {
             crate::shortcuts::leave_to_labels(self.app, ui.ctx());
         }
-        Some(crate::toolbar::rail_view(self.app, ui, owner, at, cx))
+        let height = crate::toolbar::rail_view(self.app, ui, owner, at, cx);
+        if native {
+            crate::shortcuts::escape(self.app, ui.ctx());
+        }
+        Some(height)
     }
 
     fn group_header(&mut self, panels: &[String], active: usize, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
@@ -1531,10 +1543,15 @@ pub(crate) fn show(app: &mut VectorcraftApp, ui: &mut egui::Ui, shell: Option<&c
         Arc::make_mut(&mut app.ui.dock_workspace).replace(default_workspace(&[]));
         app.status(tl!("Invalid panel layout; restored the default dock").to_string());
     }
-    if !output.requested.is_empty()
-        && let Err(error) = apply(app, None, output.requested)
-    {
-        app.status(error);
+    let pending_strip_closures = std::mem::take(&mut app.dock_rt.pending_strip_closures);
+    if !output.requested.is_empty() {
+        match apply(app, None, output.requested) {
+            Ok(closed) => {
+                let count = closed.iter().filter(|panel| pending_strip_closures.contains(panel)).count();
+                crate::toolbar::announce_closed_strips(app, count);
+            }
+            Err(error) => app.status(error),
+        }
     }
     for event in &output.events {
         if matches!(event, DockEvent::ToggleAutoCollapse) {
@@ -1604,4 +1621,4 @@ mod sizes;
 mod tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod native_tests;
+pub(crate) mod native_tests;
