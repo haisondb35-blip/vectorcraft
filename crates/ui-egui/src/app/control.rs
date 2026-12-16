@@ -173,6 +173,7 @@ impl VectorcraftApp {
     /// Hands the reply to `req` to the control channel ([`ControlChannel::settle_at`]). The app holds the reply of a
     /// confirm that waits for its answer to a dialog's held OK ([`craft::automation::Reply::AfterHeldOk`],
     /// [`control::HeldConfirm`]), and [`Self::poll_held`] sends it.
+    #[cfg(test)]
     pub(crate) fn settle_control(
         &mut self,
         req: craft::automation::ControlRequest,
@@ -186,7 +187,7 @@ impl VectorcraftApp {
         self.channel = Some(channel);
     }
 
-    /// [`Self::settle_control`] for a channel the caller holds (the Claude pane's, or one taken out of its slot).
+    /// `settle_control` (tests) for a channel the caller holds (the Claude pane's, or one taken out of its slot).
     pub(crate) fn settle_in(
         &mut self,
         channel: &mut ControlChannel,
