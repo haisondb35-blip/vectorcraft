@@ -21,6 +21,8 @@ pub struct LastSelectionCommand {
     pub params: Value,
     pub objects: Vec<NodeId>,
     pub target: Option<NodeId>,
+    /// Undo or Redo can restore this layer target.
+    pub(crate) undone_target: Option<NodeId>,
     pub type_paths: bool,
     /// The object a Select Same command took its reference from, when it had one.
     pub reference: Option<NodeId>,
@@ -151,6 +153,9 @@ pub struct DocState {
     /// pasted bitmap) is dropped when this has changed by the time it finishes; edits do not
     /// change it, and a batch that fails puts it back with the document.
     pub reverts: u64,
+    /// Ordering of prepared and successfully remembered screen exports, scoped to this document.
+    pub(crate) exports_started: u64,
+    pub(crate) exports_remembered: u64,
     /// Advances when Undo, Redo or a canceled undo group restores an older document snapshot. The same node ID can name different objects
     /// across that boundary.
     pub history_restores: u64,
@@ -276,6 +281,11 @@ pub struct DocState {
     /// The last move of the selected objects that changed nothing else they show ([`Moved`]).
     /// Not saved.
     pub moved: Option<Moved>,
+    /// The object Draw Inside drew into when another document became current, with
+    /// [`crate::Session::draw_mode_picks`] at that moment: Draw Inside comes back on it when this
+    /// document is current again and no drawing mode was picked meanwhile
+    /// ([`crate::Session::resume_draw_inside`]). Not saved.
+    pub(crate) draw_inside_left: Option<(NodeId, u64)>,
 }
 
 /// Objects that hold no face or edge of a Live Paint group that counts with its group
@@ -652,6 +662,8 @@ impl DocState {
             uid: NEXT_DOC_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             activated: 0,
             reverts: 0,
+            exports_started: 0,
+            exports_remembered: 0,
             history_restores: 0,
             svg_source_targets: Default::default(),
             canceled_interactions: Vec::new(),
@@ -691,6 +703,7 @@ impl DocState {
             selection_record: None,
             outside_live_paint: Default::default(),
             moved: None,
+            draw_inside_left: None,
         }
     }
     /// The [`SelectionRecord`] of the selection now: `None` when the document or the selected
@@ -982,6 +995,12 @@ impl DocState {
             &mut group.redo
         });
         self.history.clear_redo(group_redo);
+        if let Some(last) = &mut self.last_selection_cmd
+            && let Some(target) = last.undone_target.take()
+            && let Some(group) = &mut self.undo_group
+        {
+            group.undone_target = Some(target);
+        }
         self.history.trim();
     }
     /// Whether the interaction whose selection snapshot `selection` points to was canceled. Only an interaction

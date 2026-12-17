@@ -95,6 +95,8 @@ vectorcraft-cad = { workspace = true, features = ["web-clock"] }
 # The assistant's own-key models (OpenAI-compatible, Gemini, Ollama): the same ureq, features and
 # TLS as the updater, so nothing new is built.
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "gzip", "platform-verifier"] }
+# Private disk staging for export batches (MIT OR Apache-2.0; already in Cargo.lock).
+tempfile = "3"
 # The folder picker and the updater are native only (`craft/Cargo.toml`: rfd and getrandom have no wasm build).
 # Agents in the open window (`src/agents.rs`): the ArtCraft Launcher's switch, the link host with its control
 # server and the Agents page of Preferences (`automation-agents`), and the default agent folder (`control-agents`).
@@ -117,6 +119,10 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 # new crate.
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["std", "process"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+# Scoped jobs for the persistent monitor-profile pool. Already in Cargo.lock.
+rayon-core = "1.13"
 
 [dev-dependencies]
 # DWG files for the DXF Import Options tests, written from DXF by craft-dwg.
