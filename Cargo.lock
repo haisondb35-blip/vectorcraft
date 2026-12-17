@@ -1364,6 +1364,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-cfb"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=a4363336e19f4bdace98c2a4ea05e420e02ebe1c#a4363336e19f4bdace98c2a4ea05e420e02ebe1c"
+
+[[package]]
 name = "craft-cloud-ui"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=a4363336e19f4bdace98c2a4ea05e420e02ebe1c#a4363336e19f4bdace98c2a4ea05e420e02ebe1c"
@@ -6040,6 +6045,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-quick-look-thumbnailing"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac8e00da1ca87ffe3ea8d20981026f013df91072a140432f0f88da9a356d9b3c"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers 0.3.2",
+]
+
+[[package]]
+name = "objc2-quick-look-ui"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef5bce23577f7bcbb88339d4f4fcba83bcc376ca6a7f556d1707e49e7986d329"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers 0.3.2",
+]
+
+[[package]]
 name = "objc2-symbols"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6066,7 +6099,7 @@ dependencies = [
  "objc2-link-presentation",
  "objc2-quartz-core 0.2.2",
  "objc2-symbols",
- "objc2-uniform-type-identifiers",
+ "objc2-uniform-type-identifiers 0.2.2",
  "objc2-user-notifications",
 ]
 
@@ -6091,6 +6124,16 @@ dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-uniform-type-identifiers"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7902ac02859fc1f7045f8b598c63f1ae0cc7efeaa06a9bc9f3d9a3c955974fa4"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -8407,7 +8450,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vectorcraft"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -8463,7 +8506,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-affinity"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-affinity",
  "craft-image-codecs",
@@ -8473,14 +8516,14 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-apischema"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "vectorcraft-brush"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "kurbo 0.13.1",
@@ -8492,7 +8535,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-cad"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "acadrust",
  "craft-docpath",
@@ -8515,7 +8558,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-cli"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft",
  "craft-dwg",
@@ -8541,7 +8584,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-color"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-cms",
  "craft-color-ui",
@@ -8559,7 +8602,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-cut"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "craft-plotter",
@@ -8576,7 +8619,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-doc"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "chrono",
  "craft-geom",
@@ -8601,7 +8644,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-effects"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -8624,13 +8667,14 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-engine"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "apple-native-keyring-store",
  "brotli 9.1.3",
  "cfb",
  "chrono",
  "craft-cdr",
+ "craft-cfb",
  "craft-codepage",
  "craft-doc",
  "craft-docpath",
@@ -8676,6 +8720,7 @@ dependencies = [
  "unicode-bidi",
  "unicode-normalization",
  "unicode-script",
+ "url",
  "vectorcraft-affinity",
  "vectorcraft-apischema",
  "vectorcraft-brush",
@@ -8709,7 +8754,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-eps"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-eps",
  "craft-geom",
@@ -8741,7 +8786,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-format"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "craft-gzip",
@@ -8759,7 +8804,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-js"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "chrono",
  "craft-xml",
@@ -8770,7 +8815,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-mcp"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft",
  "craft-geom",
@@ -8791,7 +8836,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-metafile"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -8808,7 +8853,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-pdf"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "aes 0.8.4",
  "chrono",
@@ -8846,8 +8891,9 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-plugin-worker"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
+ "getrandom 0.4.3",
  "js-sys",
  "vectorcraft-plugins",
  "wasm-bindgen",
@@ -8856,7 +8902,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-plugins"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -8878,8 +8924,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vectorcraft-ql"
+version = "0.25.19"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-quick-look-thumbnailing",
+ "objc2-quick-look-ui",
+ "objc2-uniform-type-identifiers 0.3.2",
+ "vectorcraft-quicklook",
+]
+
+[[package]]
 name = "vectorcraft-quicklook"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "image",
@@ -8891,7 +8952,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-render"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "bytemuck",
  "craft-geom",
@@ -8925,7 +8986,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-scriptcheck"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "proptest",
  "unicode-properties",
@@ -8933,7 +8994,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-svg"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-docpath",
  "craft-geom",
@@ -8966,7 +9027,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-testkit"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -8985,13 +9046,14 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-text"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft",
  "craft-font-store",
  "craft-fonts-build",
  "craft-geom",
  "craft-proof",
+ "fontique",
  "harfrust 0.13.3",
  "icu_segmenter",
  "kurbo 0.13.1",
@@ -9012,7 +9074,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-three-d"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "craft-pathops",
@@ -9022,7 +9084,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-thumbnail-handler"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "png 0.18.1",
  "windows",
@@ -9031,7 +9093,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-tools"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -9049,7 +9111,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-trace"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -9062,7 +9124,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-ui-egui"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "brotli 9.1.3",
  "brotli-decompressor 6.3.2",
@@ -9077,6 +9139,7 @@ dependencies = [
  "egui",
  "egui_extras",
  "egui_kittest",
+ "getrandom 0.4.3",
  "image",
  "log",
  "rustix 1.1.6",
@@ -9109,7 +9172,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-web"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft",
  "craft-web-api",
@@ -9117,6 +9180,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_extras",
+ "getrandom 0.4.3",
  "js-sys",
  "log",
  "serde_json",
@@ -10332,7 +10396,7 @@ checksum = "9440ea3e5aeabb0ac63af70daf835274065238cdd0cec83418f417eae38bacee"
 
 [[package]]
 name = "xtask"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "craft-fonts-build",
  "serde_json",
