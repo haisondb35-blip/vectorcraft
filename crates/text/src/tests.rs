@@ -1011,6 +1011,31 @@ fn bold_italic_of_a_missing_family_keeps_the_bold() {
     assert!(italic.italic && italic.weight < 600.0);
 }
 
+/// Italic type in a family with no italic face (Tahoma) is drawn slanted, on screen and in what
+/// prints, as the other Craft apps draw it; a family with an italic face draws that face unslanted.
+#[test]
+fn italic_of_a_family_without_one_is_slanted() {
+    let shear = |family: &str, font_style: &str| {
+        let st = CharStyle { font_family: family.into(), font_style: font_style.into(), ..style(40.0) };
+        let l = layout(db(), &point("H", st));
+        let [a, b, c, d, ..] = l.glyphs[0].xf.as_coeffs();
+        (l.glyphs[0].outline.bounding_box().width(), c / d.hypot(b), a)
+    };
+    // A family whose Italic resolves to one of its upright faces.
+    let upright = db().families().into_iter().find(|family| {
+        db().face(family, "Italic").is_some_and(|f| &f.family == family && !f.italic && !f.style.to_ascii_lowercase().contains("italic"))
+    });
+    let Some(family) = upright else {
+        eprintln!("skipped: no bundled family without an italic face");
+        return;
+    };
+    let (plain, italic) = (shear(&family, "Regular"), shear(&family, "Italic"));
+    assert!(italic.0 > plain.0, "{family} Italic is wider than upright: {italic:?} vs {plain:?}");
+    assert!(italic.1 < plain.1, "{family} Italic leans right: {italic:?} vs {plain:?}");
+    let (plain, italic) = (shear(FALLBACK_FAMILY, "Regular"), shear(FALLBACK_FAMILY, "Italic"));
+    assert!((italic.1 - plain.1).abs() < 1e-9, "a real italic face isn't slanted again: {italic:?} vs {plain:?}");
+}
+
 /// A space the primary font doesn't map goes to the fallback face like any other character
 /// (#1844): an ideographic space in a face without U+3000 keeps its em, so an indent made with it
 /// isn't lost. A tab, which the layout handles itself, stays with the primary face. Needs a bundled

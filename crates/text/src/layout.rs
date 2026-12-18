@@ -460,6 +460,22 @@ impl Ctx<'_> {
             .or_else(|| self.db.glyph_image(&g.face, g.gid).map(crate::colr::ColourContent::Image))
     }
 
+    /// The slant drawn into glyph `g` when its style asks for italic or oblique and its face has
+    /// none (Tahoma has no italic): its top leans right by a fifth of its height, in font units
+    /// (y down). Upright glyphs of vertical type and inline graphics stay as they are.
+    fn made_slant(&self, g: &SGlyph) -> Affine {
+        let slanted = |style: &str| {
+            let style = style.to_ascii_lowercase();
+            style.contains("italic") || style.contains("oblique")
+        };
+        let upright = self.vertical && stands_upright(g);
+        if g.inline.is_none() && !upright && !g.face.italic && !slanted(&g.face.style) && slanted(&self.style_at(g.byte).font_style) {
+            Affine::new([1.0, 0.0, -0.2, 1.0, 0.0, 0.0])
+        } else {
+            Affine::IDENTITY
+        }
+    }
+
     fn emit(&mut self, g: &SGlyph, pre: Affine, origin: Point, angle: f64, advance: f64, line: usize) {
         // Only the glyph right after an upright glyph can continue its cluster.
         let cluster = self.upright_cluster.take();
@@ -498,6 +514,7 @@ impl Ctx<'_> {
                     * Affine::rotate(-g.rotation.to_radians())
                     * Affine::translate((g.dx, g.dy))
                     * Affine::scale_non_uniform(g.sx, g.sy)
+                    * self.made_slant(g)
             }
         };
         // The turning point in font units, which later moves of the glyph's transform keep.
