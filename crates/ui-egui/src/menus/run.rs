@@ -532,6 +532,9 @@ fn run_ui_part5(app: &mut VectorcraftApp, id: &str, p: &Value) -> Option<Result<
                 Ok(given) => given,
                 Err(e) => return Some(Err(e)),
             };
+            if zoom.is_some_and(|z| z <= 0.0) {
+                return Some(Err("`zoom` must be a percentage above 0".into()));
+            }
             let z = crate::state::zoom_from_display_percent(zoom.unwrap_or(100.0), print);
             match app.view_mut() {
                 Some(v) => {
@@ -657,9 +660,13 @@ fn run_ui_part5(app: &mut VectorcraftApp, id: &str, p: &Value) -> Option<Result<
             }
         }
         "window.toolbar" => {
-            let on = !crate::toolbar::shown(&app.ui);
-            crate::toolbar::set_shown(app, on);
-            Ok(json!(on))
+            if let Some(reason) = crate::panel_docking::tools_reveal_unavailable(app) {
+                Err(reason.into())
+            } else {
+                let on = !crate::toolbar::shown(&app.ui);
+                crate::toolbar::set_shown(app, on);
+                Ok(json!(on))
+            }
         }
         "window.toolbarCompact" => opt_bool(p, "on").map(|on| {
             let on = on.unwrap_or(!app.ui.toolbar_compact);
@@ -1307,11 +1314,13 @@ fn run_ui_part12(app: &mut VectorcraftApp, id: &str, p: &Value) -> Option<Result
         "file.saveForWeb" if p.as_object().is_none_or(|o| o.is_empty()) => crate::dialogs::save_for_web::open(app),
         "file.saveForWeb" => crate::dialogs::save_for_web::save(app, p.clone()),
         "file.saveForWeb.browser" => crate::dialogs::save_for_web::browser_preview(app, p),
-        // File → Export Selection…: the selection becomes one asset (`multiple: true`: one per
-        // object), shown checked on Export for Screens' Assets tab.
+        // File → Export Selection…: collect as one asset or one per object, shown checked on
+        // Export for Screens' Assets tab. The preference supplies an omitted multiple parameter.
         "file.exportSelection" => {
             let multiple = match opt_bool(p, "multiple") {
-                Ok(multiple) => multiple.unwrap_or(false),
+                Ok(Some(multiple)) => multiple,
+                // Keep the existing meaning of an explicit null (one combined asset).
+                Ok(None) => p.get("multiple").is_none() && app.session.prefs.export_selection_per_object,
                 Err(e) => return Some(Err(e)),
             };
             app.run("assets.add", json!({ "multiple": multiple })).map(|r| {
