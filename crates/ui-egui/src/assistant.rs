@@ -1617,7 +1617,7 @@ pub fn pane(app: &mut crate::VectorcraftApp, ui: &mut egui::Ui) {
     // The input box and its buttons stay at the bottom of the pane, however tall the box grows;
     // the conversation scrolls in the room above them.
     let mut send = false;
-    egui::Panel::bottom("assistant_input").resizable(false).show_separator_line(false).frame(egui::Frame::NONE).show_inside(ui, |ui| {
+    egui::Panel::bottom("assistant_input").resizable(false).show_separator_line(false).frame(egui::Frame::NONE).show(ui, |ui| {
         ui.separator();
         let busy = a.busy();
         let edit = egui::TextEdit::multiline(&mut a.input).hint_text(ask).desired_rows(2).desired_width(f32::INFINITY);
