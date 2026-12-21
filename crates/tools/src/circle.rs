@@ -61,10 +61,10 @@
 use craft_geom::kurbo::{ParamCurve, ParamCurveDeriv};
 use craft_geom::{Point, Rect, Vec2, shapes};
 use serde_json::{Map, Value, json};
-use vectorcraft_doc::MAX_COORD;
+use vectorcraft_doc::canvas::coord_limit;
 
 use crate::guides::{DrawSnap, Leave};
-use crate::value_box::{Typed, ValueBox, ValueKind, direction};
+use crate::value_box::{Typed, ValueBox, ValueEdit, ValueKind, direction};
 use crate::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext, ToolKey};
 
 pub const ID: &str = "circle";
@@ -271,7 +271,8 @@ fn command(points: &[Point], centered: bool, standard_anchors: bool) -> (String,
 /// Is the circle at `c` with radius `r` inside the canvas, with its opposite edges on different
 /// numbers (as `shape.circleThroughPoints` requires)?
 fn on_canvas(c: Point, r: f64) -> bool {
-    [c.x - r, c.y - r, c.x + r, c.y + r].iter().all(|v| v.abs() <= MAX_COORD) && c.x - r < c.x + r && c.y - r < c.y + r
+    let limit = coord_limit();
+    [c.x - r, c.y - r, c.x + r, c.y + r].iter().all(|v| v.abs() <= limit) && c.x - r < c.x + r && c.y - r < c.y + r
 }
 
 /// The circle through two points (the ends of a diameter) or three, as `shape.circleThroughPoints`
@@ -301,7 +302,7 @@ fn drawn_circle(points: &[Point], centered: bool, standard_anchors: bool) -> Opt
     let anchors = if centered { points.get(1..).unwrap_or(&[]) } else { points };
     let fits = |(c, r): &(Point, f64)| {
         let b = craft_geom::Shape::bounding_box(&shapes::circle_with_anchors_at(*c, *r, anchors).to_bezpath());
-        [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite() && v.abs() <= MAX_COORD)
+        [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite() && v.abs() <= coord_limit())
     };
     circle_for(points, centered).filter(|c| standard_anchors || fits(c))
 }
@@ -878,6 +879,22 @@ impl Tool for CircleTool {
 
     fn value_box_takes(&self, text: &str) -> bool {
         self.value_box_open() && self.values.takes(text)
+    }
+
+    fn value_box_edit(&mut self, cx: &ToolContext, edit: ValueEdit) -> bool {
+        if !self.value_box_open() {
+            return false;
+        }
+        match edit {
+            ValueEdit::SelectAll => self.values.select_all(),
+            ValueEdit::Clear => {
+                let cleared = self.values.clear_active();
+                if cleared {
+                    self.retype(cx);
+                }
+                cleared
+            }
+        }
     }
 
     fn claims_key(&self, _cx: &ToolContext, key: ToolKey) -> bool {

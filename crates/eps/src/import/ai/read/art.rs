@@ -1,3 +1,4 @@
+use super::super::frames::object_frame;
 use super::containers::close;
 use super::document::TEXT_SLOT;
 use super::raster::{self, Limits, Shape};
@@ -86,12 +87,55 @@ impl<'a> Reader<'a> {
         Ok(true)
     }
 
-    /// A text object (`/AI11Text`): an empty group standing for it, named after its story.
-    pub(super) fn text_slot(&mut self, o: &Obj) -> Result<(), String> {
+    /// The text object whose frame (the `/Art` of its `/ConfiningPath`) is being read, and the frame's
+    /// dictionary. Not one on `%_` lines (the look before it can draw the frame), or one in another
+    /// object's dictionary (an envelope's type).
+    fn text_frame(&mut self) -> Option<(&mut Frame, &mut Frame)> {
+        let [around @ .., text, art] = self.frames.as_mut_slice() else { return None };
+        let is = |f: &Frame, ty: &str| matches!(&f.kind, Kind::Obj(o) if o.ty == ty);
+        let own = is(text, "AI11Text") && is(art, "Art") && !text.hidden && !around.iter().any(|f| matches!(f.kind, Kind::Obj(_)));
+        own.then_some((text, art))
+    }
+
+    /// `X=` in a text object's frame: its art goes on from the paint and the transparency before the
+    /// text, as the writer leaves out what doesn't change.
+    pub(super) fn begin_text_frame(&mut self) {
+        let Some((text, _)) = self.text_frame() else { return };
+        let (before, unread) = (text.gs.clone(), (text.pending_unread_fill, text.pending_unread_stroke));
+        let gs = &mut self.gs;
+        gs.take_paint(&before);
+        (gs.opacity, gs.blend, gs.isolate) = (before.opacity, before.blend, before.isolate);
+        (gs.knockout, gs.knockout_shape) = (before.knockout, before.knockout_shape);
+        (self.pending_unread_fill, self.pending_unread_stroke) = unread;
+    }
+
+    /// `X+` in a text object's frame: a frame that paints stays with the text object, and what
+    /// follows goes on from the frame's paint.
+    pub(super) fn end_text_frame(&mut self) {
+        let (gs, unread) = (self.gs.clone(), (self.pending_unread_fill, self.pending_unread_stroke));
+        let Some((text, art)) = self.text_frame() else { return };
+        text.gs.take_paint(&gs);
+        (text.pending_unread_fill, text.pending_unread_stroke) = unread;
+        let painted = match art.children.as_slice() {
+            [frame]
+                if frame.visible
+                    && matches!(frame.kind, NodeKind::Path { clipping: false, guide: false, .. })
+                    && frame.appearance.items.iter().any(|i| i.visible() && !i.paint().is_none()) =>
+            {
+                Some((frame.clone(), (frame.opacity, frame.blend) != (text.gs.opacity, text.gs.blend)))
+            }
+            _ => None,
+        };
+        self.painted_frame = painted;
+    }
+
+    /// A text object (`/AI11Text`, what it holds from `start` in the data): an empty group standing
+    /// for it, named after its story.
+    pub(super) fn text_slot(&mut self, o: &Obj, start: usize) -> Result<(), String> {
+        let painted = self.painted_frame.take();
         if self.pattern.is_some() {
             self.unreadable("type in a pattern", false);
         }
-        self.left_out_of_symbol();
         // `1 /FreeUndo`: type in a drawn look. Its story is one of another text document
         // (`/AI11UndoFreeTextDocument`), which counts its stories on its own, so its slot has none.
         // In the look of a text object that has an appearance, the object itself follows the look,
@@ -100,6 +144,14 @@ impl<'a> Reader<'a> {
         let look = o.nums("FreeUndo").first() == Some(&1.0);
         let index = |key: &str| o.nums(key).first().copied().filter(|v| (0.0..f64::from(u32::MAX)).contains(v)).map(|v| v as u32);
         let (story, frame) = (index("StoryIndex").filter(|_| !look), index("FrameIndex").unwrap_or(0));
+        // Type in a symbol's art is kept as a slot that the import fills from the text document
+        // (`fill_symbol_type`), in symbol space: the canvas's, which takes the art as it is written.
+        // Type whose story isn't known, a threaded frame after the first, type in a symbol whose art
+        // is moved off the canvas's space (an envelope's) or one without a template box to place it
+        // is left out.
+        if self.symbol.is_some() && (story.is_none() || frame > 0 || self.canvas_origin().is_none() || self.space() != Affine::IDENTITY) {
+            self.left_out_of_symbol();
+        }
         let gs = self.gs.clone();
         let mut n = self.new_node(NodeKind::Group { children: vec![], clip: false }, &gs);
         n.name = Some(match story {
@@ -113,6 +165,11 @@ impl<'a> Reader<'a> {
         n.knockout_shape = gs.knockout_shape;
         // An `Xy` before the text object was the object's, not its layer's, when the layer's `LB` follows.
         self.layer_state = None;
+        if story.is_some()
+            && let Some(frame) = object_frame(o, self.lex.slice(start, self.lex.offset()))
+        {
+            self.slot_frames.insert(n.id, frame);
+        }
         // The story's XML id (`AI11_StoryUID` in its `/StoryDictionary`), which the variable
         // library's text variables bind it by, besides the object's own `AI10_ArtUID`: the first
         // frame's slot is the story's. A story written twice, plainly and on `%_` lines, keeps
@@ -132,6 +189,9 @@ impl<'a> Reader<'a> {
                 _ => super::remember_xml_id(&mut self.xml_ids, &mut self.xml_id_bytes, uid, n.id),
             }
             self.story_slots.insert(n.id, s);
+        }
+        if let Some(frame) = painted {
+            self.painted_frames.insert(n.id, frame);
         }
         self.add(n, hidden)
     }

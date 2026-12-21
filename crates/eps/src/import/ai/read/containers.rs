@@ -5,7 +5,12 @@ use super::{
     AppearanceItem, Arc, BezPath, BlendMode, FillRule, HashMap, HashSet, LayerColor, Node, NodeId, NodeKind, Obj, Paint, PathData, PathEl, Rc,
     Reader, V, obj,
 };
-use vectorcraft_doc::TextWrap;
+use kurbo::Point;
+use vectorcraft_doc::{TextKind, TextObject, TextWrap};
+
+/// The note for a text frame whose transparency can't be kept apart from its text's.
+const FRAME_TRANSPARENCY: &str =
+    "the frame of some type has a transparency of its own that its fill and stroke can't keep beside the type's: it shows differently";
 
 impl<'a> Reader<'a> {
     // ---- frames ----------------------------------------------------------------------------
@@ -32,6 +37,7 @@ impl<'a> Reader<'a> {
             pending_unread_fill: self.pending_unread_fill,
             pending_unread_stroke: self.pending_unread_stroke,
             base,
+            start: self.lex.offset(),
             clips: Vec::new(),
             compound_members: false,
             unread: Vec::new(),
@@ -511,8 +517,14 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// An operator the reader doesn't know is scoped to its top-level object when possible.
+    /// An operator the reader doesn't know is scoped to its top-level object when possible. `An`
+    /// inside a text object is not counted.
     pub(super) fn note_unknown(&mut self, w: &str, hidden: bool) {
+        // `An` sets no geometry in a text object's frame or path, which
+        // [`crate::import::ai::text_frames`] reads from its `/Art` block.
+        if w == "An" && self.frames.iter().any(|f| matches!(&f.kind, Kind::Obj(o) if o.ty == "AI11Text")) {
+            return;
+        }
         let op: String = w.chars().take(24).collect();
         // A pattern definition or an owning mask can be on `%_` lines while still
         // determining visible art. Unknown operators there must remain unread.
@@ -583,7 +595,7 @@ impl<'a> Reader<'a> {
         while let Some(p) = self.envelopes.pop_if(|p| p.depth > depth) {
             self.warn(crate::import::ai::envelope::drawn_note(p.typed));
         }
-        let Frame { kind, children, base, hidden, gs, pending_unread_fill, pending_unread_stroke, after, mesh_ended, state, .. } = f;
+        let Frame { kind, children, base, start, hidden, gs, pending_unread_fill, pending_unread_stroke, after, mesh_ended, state, .. } = f;
         let Kind::Obj(mut o) = kind else { return Ok(()) };
         obj::close(&mut o, &mut self.stack, base);
         self.obj_hidden = hidden;
@@ -635,7 +647,7 @@ impl<'a> Reader<'a> {
                 }
             }
             "Document" => self.document(&o),
-            "AI11Text" => self.text_slot(&o)?,
+            "AI11Text" => self.text_slot(&o, start)?,
             "SymbolInstance" => self.symbol_instance(&o)?,
             "ForeignObject" => self.foreign_art(&o)?,
             _ => {}
@@ -817,6 +829,7 @@ impl<'a> Reader<'a> {
         if std::mem::replace(&mut self.symbols_checked, true) {
             return;
         }
+        self.leave_out_scaled_type();
         // The symbols are all read now: the heads of those defined after the styles.
         self.read_arrowheads();
         // Each symbol's name in the file (none for one named as an earlier one), and the names its
@@ -1084,6 +1097,45 @@ impl Reader<'_> {
     }
 }
 
+impl Reader<'_> {
+    /// The slot of each text object with a painted frame becomes an empty text object in that frame,
+    /// painted as its type path ([`TextObject::type_path_paint`]): the import gives the paint to the
+    /// type that fills the slot. The frame shows with the transparency the text object ends up with;
+    /// one that its own art sets differently goes on its fill and stroke.
+    pub(super) fn paint_slot_frames(&mut self) {
+        let mut frames = std::mem::take(&mut self.painted_frames);
+        if frames.is_empty() {
+            return;
+        }
+        let mut differs = false;
+        for (id, at) in self.doc.index_paths(frames.keys().copied()) {
+            let (Some((frame, own)), Some(slot)) = (frames.remove(&id), self.doc.node_mut_at(&at)) else { continue };
+            let NodeKind::Path { path, .. } = frame.kind else { continue };
+            let mut paint = (*frame.appearance).clone();
+            if own && (frame.opacity, frame.blend) != (slot.opacity, slot.blend) {
+                // A fill and a stroke that are see-through one by one show each other where they
+                // overlap, and in a text object that is see-through as a whole they can't be less so.
+                let opaque = (slot.opacity, slot.blend, slot.isolate, slot.knockout_shape) == (1.0, BlendMode::Normal, false, false);
+                differs |= !opaque || paint.items.len() > 1;
+                for item in paint.items.iter_mut().filter(|_| opaque) {
+                    let (opacity, blend) = match item {
+                        AppearanceItem::Fill(f) => (&mut f.opacity, &mut f.blend),
+                        AppearanceItem::Stroke(s) => (&mut s.opacity, &mut s.blend),
+                    };
+                    (*opacity, *blend) = (*opacity * frame.opacity, frame.blend);
+                }
+            }
+            let mut text = TextObject::point(Point::ZERO, "", Default::default());
+            text.kind = TextKind::Area { frame: path };
+            text.type_path_paint = Some(Box::new(paint));
+            slot.kind = NodeKind::Text(Box::new(text));
+        }
+        if differs {
+            self.warn(FRAME_TRANSPARENCY);
+        }
+    }
+}
+
 /// Does `node` hold a text slot?
 fn has_text_slot(node: &Node) -> bool {
     let mut slots = vec![];
@@ -1106,9 +1158,9 @@ fn envelope_text_slots(node: &Node, out: &mut Vec<Node>) {
     }
 }
 
-/// The text objects written twice, plainly and on `%_` lines: the commented copy (`hidden`) of a
-/// story that also has a plain one goes.
-pub(super) fn drop_commented_copies(layers: &mut [Arc<Node>], hidden: &HashSet<NodeId>) {
+/// The text objects written twice in `nodes` (a file's layers, or a symbol's art), plainly and on
+/// `%_` lines: the commented copy (`hidden`) of a story that also has a plain one goes.
+pub(super) fn drop_commented_copies(nodes: &mut Vec<Arc<Node>>, hidden: &HashSet<NodeId>) {
     fn plain(nodes: &[Arc<Node>], hidden: &HashSet<NodeId>, out: &mut HashSet<u32>) {
         for n in nodes {
             match slot_of(n.name.as_deref()) {
@@ -1134,14 +1186,9 @@ pub(super) fn drop_commented_copies(layers: &mut [Arc<Node>], hidden: &HashSet<N
         }
     }
     let mut stories = HashSet::new();
-    plain(layers, hidden, &mut stories);
-    if stories.is_empty() {
-        return;
-    }
-    for l in layers.iter_mut() {
-        if let Some(c) = Arc::make_mut(l).children_mut() {
-            drop(c, hidden, &stories);
-        }
+    plain(nodes, hidden, &mut stories);
+    if !stories.is_empty() {
+        drop(nodes, hidden, &stories);
     }
 }
 

@@ -174,7 +174,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Divide Objects Below",
             ["Object", "Path"],
             None,
-            "{} cut the objects below with the selected path (which is removed) → {ids}",
+            "{} cut the objects below with the selected path (which is removed); a key of a blend stays one path, with the pieces as its subpaths → {ids}",
             has_selected_path,
             divide_objects_below
         ),
@@ -609,6 +609,61 @@ impl Beside {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether object `id` is a key of a blend. A command that cuts it up keeps the pieces in its
+/// place as one object: each object more would be another key, and the blend would place and step
+/// all of them anew.
+pub(crate) fn is_blend_key(d: &Document, id: NodeId) -> bool {
+    d.parent_of(id).and_then(|p| d.node(p)).is_some_and(|p| matches!(p.kind, NodeKind::Blend { .. }))
+}
+
+/// `nodes`, which go in place of object `id`. When `id` is a key of a blend ([`is_blend_key`]),
+/// they become one object. The pieces of a path that look alike become one path with the contours
+/// of all, so the blend still steps between paths, and it takes `id` and the name and axes of
+/// that object, as a piece on its own does. Others become a group.
+pub(crate) fn as_one_key(d: &mut Document, id: NodeId, mut nodes: Vec<Node>) -> Vec<Node> {
+    if nodes.is_empty() || !is_blend_key(d, id) {
+        return nodes;
+    }
+    let is_path = |n: &&Node| matches!(n.kind, NodeKind::Path { .. } | NodeKind::Compound { .. });
+    let key = d.node(id).filter(is_path);
+    if let [one] = &mut nodes[..] {
+        if let Some(key) = key.filter(|_| is_path(&&*one)) {
+            (one.id, one.name, one.bbox_angle) = (id, key.name.clone(), key.bbox_angle);
+        }
+        return nodes;
+    }
+    if let Some(key) = key
+        && let Some(parts) = nodes.iter().map(contours_and_rest).collect::<Option<Vec<_>>>()
+        && let Some((_, first)) = parts.first()
+        && parts.iter().all(|(_, n)| n == first)
+    {
+        let mut one = first.clone();
+        (one.id, one.name, one.bbox_angle) = (id, key.name.clone(), key.bbox_angle);
+        if let NodeKind::Path { path, .. } = &mut one.kind {
+            *path = PathData::new(parts.into_iter().flat_map(|p| p.0).collect());
+        }
+        return vec![one];
+    }
+    vec![Node::new(d.alloc_id(), NodeKind::Group { children: nodes.into_iter().map(Arc::new).collect(), clip: false })]
+}
+
+/// The contours of path or compound path `n`, and a path without contours, id, name or axes that
+/// looks like it. None for other objects.
+fn contours_and_rest(n: &Node) -> Option<(Vec<SubPath>, Node)> {
+    let (contours, rule, clipping, guide) = match &n.kind {
+        NodeKind::Path { path, rule, clipping, guide, .. } => (path.subpaths.clone(), *rule, *clipping, *guide),
+        NodeKind::Compound { children, rule } => {
+            let members: Option<Vec<_>> = children.iter().map(|c| c.path_data().map(|p| p.subpaths.clone())).collect();
+            (members?.concat(), *rule, false, false)
+        }
+        _ => return None,
+    };
+    let mut rest = n.clone();
+    (rest.id, rest.name, rest.bbox_angle) = (NodeId(0), None, 0.0);
+    rest.kind = NodeKind::Path { path: PathData::default(), rule, live: None, clipping, guide };
+    Some((contours, rest))
 }
 
 /// Remove `ids` through a [`Beside`], which removes them in one pass when they are [`separate`].
@@ -2470,13 +2525,21 @@ fn add_anchor_points(s: &mut Session, _: &Value) -> Result<Value> {
 
 /// One direction of the grid: the (gutter, total size) of `n` rows or columns. A `size` for each
 /// makes the total; otherwise it is `total`, or `extent` (the selection's) when neither is given.
-fn grid_axis(p: &Value, n: f64, [size, gutter, total]: [&str; 3], extent: f64) -> (f64, f64) {
+fn grid_axis(p: &Value, n: f64, [size, gutter, total]: [&str; 3], extent: f64) -> Option<(f64, f64)> {
     let gutter = len_param(p, gutter).or_else(|| len_param(p, "gutter")).unwrap_or(12.0).max(0.0);
-    let total = match len_param(p, size) {
-        Some(size) => n * size + (n - 1.0) * gutter,
-        None => len_param(p, total).unwrap_or(extent),
+    let gutters = (n - 1.0) * gutter;
+    // Check the requested space before adding the document origin: rounding a fractional
+    // origin into a rectangle can otherwise make zero-sized cells look positive.
+    let (total, has_room) = match len_param(p, size) {
+        Some(size) => (n * size + gutters, size > 0.0),
+        None => {
+            let total = len_param(p, total).unwrap_or(extent);
+            // The total, the gutter and their product are rounded too (3 * 0.3 is below 0.9), each
+            // by at most about half of `EPSILON * total`, so room within that error is none.
+            (total, total - gutters > 2.0 * f64::EPSILON * total)
+        }
     };
-    (gutter, total)
+    (total.is_finite() && has_room).then_some((gutter, total))
 }
 
 fn split_into_grid(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2503,11 +2566,14 @@ fn split_into_grid(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(too_small());
     };
     let Some(b) = paths.iter().filter_map(|n| n.geometric_bounds()).reduce(|a, b| a.union(b)) else { return Err(too_small()) };
-    let (row_gutter, height) = grid_axis(p, rows, ["height", "rowGutter", "totalHeight"], b.height());
-    let (col_gutter, width) = grid_axis(p, cols, ["width", "columnGutter", "totalWidth"], b.width());
+    let (row_gutter, height) = grid_axis(p, rows, ["height", "rowGutter", "totalHeight"], b.height()).ok_or_else(too_small)?;
+    let (col_gutter, width) = grid_axis(p, cols, ["width", "columnGutter", "totalWidth"], b.width()).ok_or_else(too_small)?;
     let (rows, cols) = (rows as usize, cols as usize);
     let cells = po::split_into_grid(craft_geom::Rect::new(b.x0, b.y0, b.x0 + width, b.y0 + height), rows, cols, (row_gutter, col_gutter));
-    if cells.is_empty() {
+    // A cell smaller than the rounding of the coordinates it lies at has edges that meet, so each
+    // column is checked in the first row and each row in its first cell, where the cells lie.
+    let has_size = |c: &PathData| c.bounds().is_some_and(|b| b.x1 > b.x0 && b.y1 > b.y0);
+    if cells.is_empty() || !cells.iter().take(cols).chain(cells.iter().step_by(cols)).all(has_size) {
         return Err(too_small());
     }
     let mut edges: Vec<(bool, f64)> = Vec::new();
@@ -2811,6 +2877,7 @@ fn divide_objects_below(s: &mut Session, _: &Value) -> Result<Value> {
                 continue;
             }
             let pieces: Vec<Node> = [outside, inside].into_iter().map(|piece| shape_node(d, piece, Some(&n))).collect();
+            let pieces = as_one_key(d, t, pieces);
             out.extend(pieces.iter().map(|p| p.id));
             cut.put(d, t, pieces)?;
         }

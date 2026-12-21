@@ -2,7 +2,7 @@ use crate::cmd::{
     bad, fileio,
     newdoc::{side_error, side_in_range},
 };
-pub use crate::font_audit::{OutlineAudit, OutlineIssue, outline_audit};
+pub use crate::font_audit::{GlyphFilter, OutlineAudit, OutlineIssue, outline_audit};
 use crate::font_design::GLYPH_LIMIT_ERROR;
 pub use crate::font_design::{Letters, MAX_MAPPED_GLYPHS};
 pub use crate::font_import::MAX_FONT_IMPORT_BYTES;
@@ -12,10 +12,12 @@ use craft_geom::{Affine, BezPath, FillRule, PathData, Rect, Shape};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Range, RangeInclusive};
-use vectorcraft_doc::{ARTBOARD_GAP, Appearance, ArtboardSide, Document, MAX_COORD, Node, NodeKind, SymbolBoxes};
+use vectorcraft_doc::{ARTBOARD_GAP, Appearance, ArtboardSide, Document, Node, NodeKind, SymbolBoxes};
 use write_fonts::tables::glyf::SimpleGlyph;
 
 pub const KEY: &str = "vectorcraftFontDesign";
+/// The shared feature-file codec accepts at most 2 MiB of source text.
+pub const MAX_FONT_FEATURE_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_KERNING_PAIRS: usize = crate::font_design::MAX_PAIRS;
 pub(crate) const GLYPH_ADVANCE_RANGE: RangeInclusive<f64> = 1.0..=16000.;
 pub const ARTBOARD_NAME_MAPPING_GUIDANCE: &str = "Rename each glyph artboard to match its character in the sequence, then clear the character sequence and save font settings before adding a glyph artboard.";
@@ -585,7 +587,7 @@ fn glyph_copy_width(doc: &Document, source: Rect, rect: Rect, artwork_bounds: &[
     // Check the rectangle reconstructed by artboard.new from the supplied width.
     let adjusted = Rect::new(rect.x0, rect.y0, rect.x0 + width, rect.y1);
     let adjusted_advance = rounded_advance(adjusted.width(), adjusted.height());
-    if !side_in_range(width) || !side_in_range(adjusted.width()) || adjusted.x1 > MAX_COORD || adjusted_advance != target {
+    if !side_in_range(width) || !side_in_range(adjusted.width()) || adjusted.x1 > doc.coord_limit() || adjusted_advance != target {
         return source_width;
     }
     if adjusted.x1 > rect.x1
@@ -600,7 +602,8 @@ fn glyph_copy_width(doc: &Document, source: Rect, rect: Rect, artwork_bounds: &[
 fn glyph_artwork_bounds(doc: &Document) -> Vec<Rect> {
     let mut obstacles = Vec::new();
     let mut container_bounds = Vec::new();
-    let canvas = Rect::new(-MAX_COORD, -MAX_COORD, MAX_COORD, MAX_COORD);
+    let limit = doc.coord_limit();
+    let canvas = Rect::new(-limit, -limit, limit, limit);
     let symbols = doc.symbol_boxes();
     let sources = outline_sources(
         doc,
@@ -642,7 +645,8 @@ fn glyph_artboard_room(doc: &Document, source: Rect, artwork_bounds: &[Rect]) ->
     }
     let at = |x, y| Rect::new(x, y, x + width, y + height);
     let mut obstacles: Vec<_> = doc.artboards.iter().map(|board| board.rect).collect();
-    let canvas = Rect::new(-MAX_COORD, -MAX_COORD, MAX_COORD, MAX_COORD);
+    let limit = doc.coord_limit();
+    let canvas = Rect::new(-limit, -limit, limit, limit);
     obstacles.extend_from_slice(artwork_bounds);
     let usable = |r: Rect| {
         r.x0 >= canvas.x0 && r.y0 >= canvas.y0 && r.x1 <= canvas.x1 && r.y1 <= canvas.y1 && side_in_range(r.width()) && side_in_range(r.height())
@@ -914,12 +918,14 @@ pub(crate) fn proof_instance(
 
 /// A glyph [`shape_line`] places: its id, its pen position and vertical offset in font units, and
 /// its color.
-pub(crate) type Placed = (ttf_parser::GlyphId, f32, f32, [u8; 3]);
+pub(crate) type Placed = (ttf_parser::GlyphId, f32, f32, vectorcraft_color::Paint);
+
+type ProofLayers<'a> = BTreeMap<u16, (char, &'a [(char, [u8; 3])])>;
 
 /// The font-wide data shared by the shapers for a face's instances.
 pub(crate) struct ShapeData<'a> {
     data: harfrust::ShaperData,
-    layers: BTreeMap<u16, &'a [(char, [u8; 3])]>,
+    layers: ProofLayers<'a>,
 }
 
 #[cfg(test)]
@@ -956,13 +962,13 @@ pub(crate) fn shape_line(
     let x = shape_runs(face, shaper, bidi, line, features, |placement| {
         let origin = placement.x as f32;
         let offset = placement.y as f32;
-        if let Some(colors) = data.layers.get(&placement.glyph.0) {
-            for (layer, color) in colors.iter() {
-                let color = letters.plan.palette_color(features.preview_palette, *color);
-                positions.push((face.glyph_index(*layer).ok_or("A color layer is missing.")?, origin, offset, color));
+        if let Some((base, colors)) = data.layers.get(&placement.glyph.0) {
+            for (index, &(layer, color)) in colors.iter().enumerate() {
+                let paint = crate::font_gradients::proof_paint(letters, features.preview_palette, *base, index, layer, color);
+                positions.push((face.glyph_index(layer).ok_or("A color layer is missing.")?, origin, offset, paint));
             }
         } else {
-            positions.push((placement.glyph, origin, offset, [0, 0, 0]));
+            positions.push((placement.glyph, origin, offset, vectorcraft_color::Paint::solid(vectorcraft_color::Color::BLACK)));
         }
         Ok(())
     })?;
@@ -990,8 +996,8 @@ impl harfrust::font::FontFuncs for ProofMetrics {
     }
 }
 
-fn proof_layers<'a>(letters: &'a Letters, face: &ttf_parser::Face<'_>) -> std::collections::BTreeMap<u16, &'a [(char, [u8; 3])]> {
-    letters.plan.layers.iter().filter_map(|(ch, colors)| Some((face.glyph_index(*ch)?.0, colors.as_slice()))).collect()
+fn proof_layers<'a>(letters: &'a Letters, face: &ttf_parser::Face<'_>) -> ProofLayers<'a> {
+    letters.plan.layers.iter().filter_map(|(ch, colors)| Some((face.glyph_index(*ch)?.0, (*ch, colors.as_slice())))).collect()
 }
 
 fn shape_proof(
@@ -1109,15 +1115,20 @@ pub fn proof(bytes: &[u8], sample: &str, letters: &Letters, features: &Features)
     let bounds = face.global_bounding_box();
     let mut top = f32::from(bounds.y_max.max(face.ascender()));
     let mut bottom = f32::from(bounds.y_min.min(face.descender()));
-    for &(glyph, origin, offset, _) in &positions {
-        if let Some(b) = face.glyph_bounding_box(glyph) {
-            left = left.min(origin + f32::from(b.x_min));
-            top = top.max(offset + f32::from(b.y_max));
-            bottom = bottom.min(offset + f32::from(b.y_min));
+    for (glyph, origin, offset, _) in &positions {
+        if let Some(b) = face.glyph_bounding_box(*glyph) {
+            left = left.min(*origin + f32::from(b.x_min));
+            top = top.max(*offset + f32::from(b.y_max));
+            bottom = bottom.min(*offset + f32::from(b.y_min));
         }
     }
     let scale = 140. / (top - bottom);
-    for (id, position, offset, [r, g, b]) in positions {
+    if positions.iter().any(|(_, _, _, paint)| matches!(paint, vectorcraft_color::Paint::Gradient(_))) {
+        return crate::font_gradients::render_proof(&face, positions, scale, left, top);
+    }
+    for (id, position, offset, paint) in positions {
+        let vectorcraft_color::Paint::Solid { color, .. } = paint else { continue };
+        let [r, g, b] = color.to_rgb_uncalibrated().map(|value| (value.clamp(0., 1.) * 255.).round() as u8);
         let x = 12. + (position - left) * scale;
         let baseline = 20. + (top - offset) * scale;
         let mut pen = Pen(tiny_skia::PathBuilder::new());
@@ -1201,7 +1212,7 @@ pub fn spacing_proof(bytes: &[u8], sample: &str, letters: &Letters, features: &F
             }
             let mut width = bounds.map_or(0, |b| i32::from(b.x_max) - i32::from(b.x_min));
             let mut estimated_bearings = false;
-            if let Some(colors) = layers.get(&glyph.0) {
+            if let Some((_, colors)) = layers.get(&glyph.0) {
                 let mut visible = None::<(i32, i32)>;
                 for (ch, _) in colors.iter() {
                     let layer = face.glyph_index(*ch).ok_or("A color layer is missing.")?;
@@ -1482,17 +1493,8 @@ pub(crate) fn save_settings(session: &mut crate::Session, p: &Value) -> crate::R
         validate_character_set(name, characters).map_err(|e| bad(CMD, e))?;
     }
     let st = session.doc()?;
-    let ArtboardMapping { mut letters, .. } = map_artboards(
-        &st.doc.without_edit_modes(),
-        &settings.sequence,
-        settings.baseline,
-        settings.auto_space,
-        OutlineUse::Output("ttf"),
-        &settings.features,
-    )
-    .map_err(|e| bad(CMD, e))?;
-    settings.features.validate_draft(&mut letters, settings.auto_space).map_err(|e| bad(CMD, e))?;
-    validate_draft_carets(&letters, &settings.features, settings.auto_space, |ch| letters[&ch].1).map_err(|e| bad(CMD, e))?;
+    let letters =
+        validated_draft_letters(&st.doc, &settings.sequence, settings.baseline, settings.auto_space, &settings.features).map_err(|e| bad(CMD, e))?;
     crate::font_design::validate_settings(&letters, &settings.family, &settings.pairs).map_err(|e| bad(CMD, e))?;
     if st.doc.unknown.get(KEY).and_then(|saved| serde_json::from_value::<Settings>(saved.clone()).ok()).as_ref() == Some(&settings) {
         return Ok(json!({"changed":false}));
@@ -1519,6 +1521,86 @@ fn validate_draft_carets(letters: &Letters, features: &Features, auto_space: boo
         if fitted(source) { crate::font_spacing::MAX_AUTO_ADVANCE } else { fixed_advance(source) }
     };
     crate::font_opentype::validate_ligature_caret_bounds(letters, advance)
+}
+
+fn validated_draft_letters(doc: &Document, sequence: &str, baseline: u16, auto_space: bool, features: &Features) -> Result<Letters, String> {
+    let ArtboardMapping { mut letters, .. } =
+        map_artboards(&doc.without_edit_modes(), sequence, baseline, auto_space, OutlineUse::Output("ttf"), features)?;
+    features.validate_draft(&mut letters, auto_space)?;
+    validate_draft_carets(&letters, features, auto_space, |ch| letters[&ch].1)?;
+    Ok(letters)
+}
+
+/// Validate exchanged layout fields against the same mapped outlines as saved font settings.
+fn validate_feature_exchange(doc: &Document, options: &FontOptions<'_>, features: &Features, pairs: &str) -> Result<(), String> {
+    let letters = validated_draft_letters(doc, options.sequence, options.baseline, options.auto_space, features)?;
+    crate::font_design::validate_layout_settings(&letters, pairs)
+}
+
+fn feature_source(p: &Value, cmd: &str) -> crate::Result<String> {
+    let limit = MAX_FONT_FEATURE_FILE_BYTES;
+    let bytes = match (p.get("source"), p.get("path"), p.get("name"), p.get("dataBase64")) {
+        (Some(source), None, None, None) => {
+            let source = source.as_str().filter(|s| s.len() <= limit).ok_or_else(|| bad(cmd, "Use feature-file text of at most 2 MiB."))?;
+            return Ok(source.strip_prefix('\u{feff}').unwrap_or(source).to_owned());
+        }
+        (None, Some(path), None, None) => {
+            let path = path.as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| bad(cmd, "Choose a feature file."))?;
+            fileio::with_read_limit(limit, || fileio::read_file(path))?
+        }
+        (None, None, Some(name), Some(data)) if name.as_str().is_some_and(|s| !s.trim().is_empty()) => {
+            let encoded =
+                data.as_str().filter(|s| s.len() <= limit.div_ceil(3) * 4).ok_or_else(|| bad(cmd, "Choose a feature file of at most 2 MiB."))?;
+            vectorcraft_format::base64_decode(encoded).filter(|b| b.len() <= limit).ok_or_else(|| bad(cmd, "Invalid feature file data."))?
+        }
+        _ => return Err(bad(cmd, "Supply feature text, a path, or a file name and its bytes.")),
+    };
+    let source = String::from_utf8(bytes).map_err(|_| bad(cmd, "Use a UTF-8 feature file."))?;
+    Ok(source.strip_prefix('\u{feff}').unwrap_or(&source).to_owned())
+}
+
+/// Returns a validated draft without saving it, as the Create Font rule editors do.
+pub(crate) fn import_feature_file(session: &mut crate::Session, p: &Value) -> crate::Result<Value> {
+    const CMD: &str = "document.importFontFeatures";
+    let source = feature_source(p, CMD)?;
+    let st = session.doc()?;
+    let options = parse_font_options(p, st.doc.unknown.get(KEY), CMD, true, false)?;
+    let mapped = glyph_artboards(&st.doc, options.sequence).map_err(|e| bad(CMD, e))?.into_iter().map(|(ch, _)| ch).collect();
+    let fields = crate::font_feature_io::import(&source, &options.features, options.pairs, &mapped).map_err(|e| bad(CMD, e))?;
+    validate_feature_exchange(&st.doc, &options, &fields.features, &fields.pairs).map_err(|e| bad(CMD, e))?;
+    Ok(json!({"features": fields.features, "pairs": fields.pairs}))
+}
+
+pub(crate) fn check_feature_file_options(p: &Value) -> crate::Result<()> {
+    const CMD: &str = "document.exportFontFeatures";
+    let options = parse_font_options(p, None, CMD, true, false)?;
+    check_font_option_syntax(&FontOptions { family: None, ..options }, CMD)
+}
+
+/// Exports the supported feature rules from the current draft or saved font settings.
+pub(crate) fn export_feature_file(session: &mut crate::Session, p: &Value) -> crate::Result<Value> {
+    const CMD: &str = "document.exportFontFeatures";
+    let st = session.doc()?;
+    let options = parse_font_options(p, st.doc.unknown.get(KEY), CMD, true, false)?;
+    let mapped = glyph_artboards(&st.doc, options.sequence).map_err(|e| bad(CMD, e))?.into_iter().map(|(ch, _)| ch).collect();
+    let source = crate::font_feature_io::export(&options.features, options.pairs, &mapped).map_err(|e| bad(CMD, e))?;
+    validate_feature_exchange(&st.doc, &options, &options.features, options.pairs).map_err(|e| bad(CMD, e))?;
+    let Some(path) = p.get("path") else {
+        let bytes = source.len();
+        return Ok(json!({"source": source, "bytes": bytes}));
+    };
+    let path = path.as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| bad(CMD, "Choose a feature file destination."))?;
+    crate::file_access::check_write_unrecorded(path).map_err(crate::EngineError::Other)?;
+    if session.documents().iter().flat_map(|doc| [doc.path.as_deref(), doc.links_from.as_deref()]).flatten().any(|open| fileio::same_file(open, path))
+    {
+        return Err(bad(CMD, "Choose a feature file destination other than an open drawing."));
+    }
+    for doc in session.documents() {
+        fileio::check_not_lossy_overwrite(doc, path, p, CMD)?;
+    }
+    let result = fileio::write_or_return(Some(path), source.as_bytes(), json!({}))?;
+    session.journal_query();
+    Ok(result)
 }
 
 pub fn export(letters: &Letters, family: &str, pairs: &str, format: &str) -> Result<Vec<u8>, String> {
@@ -1789,6 +1871,34 @@ pub(crate) fn export_saved(doc: &Document, format: &str) -> Result<Vec<u8>, Stri
     export(&letters, &settings.family, &settings.pairs, format)
 }
 
+/// Colors available for palette replacement, including authored gradient stops.
+pub fn color_layer_palette_colors(doc: &Document, sequence: &str, baseline: u16, features: &Features) -> Result<Vec<(String, [u8; 3])>, String> {
+    let wanted = crate::font_gradients::sources(&features.layers)?;
+    let mut colors: BTreeMap<_, _> = features.layer_colors().into_iter().collect();
+    if !wanted.is_empty() {
+        let doc = &*doc.without_edit_modes();
+        let boards: Vec<_> = glyph_artboards(doc, sequence)?
+            .into_iter()
+            .filter(|(ch, _)| wanted.contains(ch))
+            .map(|(ch, index)| {
+                let rect = doc.artboards[index].rect;
+                (ch, rect, artboard_to_font(rect, baseline, 1000. / rect.height()))
+            })
+            .collect();
+        let gradients = crate::font_gradients::collect(doc, &boards, &wanted)?;
+        for source in wanted {
+            let paint = gradients.get(&source).ok_or_else(|| format!("Draw a gradient on the layer artboard.\n{source}"))?;
+            let mut stops = crate::font_gradients::colors(paint).peekable();
+            if stops.peek().is_none() {
+                return Err("A gradient layer needs color stops.".into());
+            }
+            for rgb @ [r, g, b] in stops {
+                colors.insert(format!("{r:02X}{g:02X}{b:02X}"), rgb);
+            }
+        }
+    }
+    Ok(colors.into_iter().collect())
+}
 pub fn collect(doc: &Document, sequence: &str, baseline: u16) -> Result<Letters, String> {
     collect_spaced(doc, sequence, baseline, false, default_margin())
 }
@@ -2543,6 +2653,10 @@ fn collect_outlines(
     let required_helpers = required_shared_glyphs(&families, sample, auto_space, features);
     let required = |ch| sample.is_none_or(|sample| sample.contains(ch)) || required_helpers.contains(&ch);
     let shapes = collect_glyph_shapes(doc, &boards, required, false)?;
+    if matches!(use_for, OutlineUse::Output(_)) {
+        let wanted = crate::font_gradients::sources(&features.layers)?;
+        letters.plan.gradient_sources = crate::font_gradients::collect(doc, &boards, &wanted)?;
+    }
     let preserve_metric_contours = if features.glyph_metrics.is_empty() || only.is_some() {
         BTreeSet::new()
     } else {
@@ -2806,6 +2920,7 @@ fn check_fitted_advances(doc: &Document, baseline: u16, margin: u16, features: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vectorcraft_doc::MAX_COORD;
 
     #[test]
     fn assignment_checks_new_mapping_even_when_name_is_unchanged() -> crate::Result<()> {
@@ -5478,7 +5593,7 @@ mod tests {
 
     #[test]
     fn glyph_artboard_uses_a_gap_narrower_than_regular_spacing() {
-        use vectorcraft_doc::{Artboard, MAX_COORD};
+        use vectorcraft_doc::Artboard;
 
         let mut doc = Document::new(275., 275.);
         let template = doc.artboards[0].clone();
@@ -5719,9 +5834,10 @@ mod tests {
         assert_eq!(session.doc().unwrap().doc.artboards.len(), 1);
     }
 
+    /// Glyph artboards stay clear of the typing in progress, also where its edit is not in the document yet.
     #[test]
-    fn glyph_artboards_avoid_typing_that_real_time_drawing_left_unapplied() {
-        for command in ["document.addGlyphArtboard", "document.addGlyphArtboards"] {
+    fn glyph_artboards_avoid_typing_in_progress() {
+        for (command, applied) in ["document.addGlyphArtboard", "document.addGlyphArtboards"].into_iter().flat_map(|c| [(c, true), (c, false)]) {
             let mut doc = Document::new(100., 100.);
             doc.artboards[0].name = "A".into();
             let mut session = crate::Session::new();
@@ -5733,9 +5849,12 @@ mod tests {
             let view = crate::ViewInfo::default();
             session.select_tool("type", view).unwrap();
             session.set_tool_option("textSelection", &json!({"editing": id.0, "anchor": 1, "caret": 1}));
-            session.tool_text(&"W".repeat(48), view).unwrap();
             let artwork = |session: &crate::Session| session.doc().unwrap().doc.node(id).unwrap().geometric_bounds().unwrap();
             let short = artwork(&session);
+            session.tool_text(&"W".repeat(48), view).unwrap();
+            if !applied {
+                crate::tests::unapply_typing(&mut session);
+            }
             assert!(crate::cmd::typing_in_progress(&session), "{command}: still typing");
             let params = if command == "document.addGlyphArtboard" { json!({"character": "B"}) } else { json!({"characters": "B"}) };
             session.execute(command, &params).unwrap();
@@ -5746,8 +5865,9 @@ mod tests {
         }
     }
 
+    /// Assigning glyphs checks the typing in progress even where its edit is not in the document yet.
     #[test]
-    fn assignment_checks_typing_that_real_time_drawing_left_unapplied() {
+    fn assignment_checks_typing_in_progress() {
         // The typed text's center moves from A alone into the part of A that the spare artboard overlaps.
         let mut doc = Document::new(1000., 100.);
         doc.artboards[0].name = "A".into();
@@ -5765,6 +5885,7 @@ mod tests {
         session.select_tool("type", view).unwrap();
         session.set_tool_option("textSelection", &json!({"editing": id, "anchor": 1, "caret": 1}));
         session.tool_text(&"W".repeat(48), view).unwrap();
+        crate::tests::unapply_typing(&mut session);
         assert!(crate::cmd::typing_in_progress(&session), "still typing");
         let command = "document.assignFontGlyphs";
         let error = session.execute(command, &json!({"indices": [1], "characters": "S", "autoSpace": true})).unwrap_err().to_string();
@@ -6011,6 +6132,23 @@ mod tests {
     #[test]
     fn font_advance_keeps_the_lower_limit_in_a_neighbor_slot() -> Result<(), String> {
         check_added_glyph_advance(0.05, Rect::new(131_072., 0., MAX_COORD, 100.), Point::new(131_072., -100. - ARTBOARD_GAP), 1)
+    }
+
+    #[test]
+    fn add_glyph_artboard_uses_nearby_space_on_an_infinite_canvas() {
+        let mut doc = Document::new(100., 100.);
+        doc.canvas = vectorcraft_doc::CanvasKind::Infinite;
+        let source = Rect::new(8_000_000., 0., 8_000_100., 100.);
+        doc.artboards[0].rect = source;
+        doc.artboards[0].name = "A".into();
+        let mut session = crate::Session::new();
+        session.add_document(doc, None);
+
+        let result = session.execute("document.addGlyphArtboard", &json!({"character": "B"})).unwrap();
+        let index = result["index"].as_u64().unwrap() as usize;
+        let placed = session.doc().unwrap().doc.artboards[index].rect;
+        assert!(placed.x0 > source.x1 && placed.x0 < source.x1 + source.width(), "{placed:?} is beside {source:?}");
+        assert!(placed.y0 < source.y1 && placed.y1 > source.y0, "{placed:?} shares a row with {source:?}");
     }
 
     #[test]

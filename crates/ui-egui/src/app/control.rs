@@ -96,6 +96,13 @@ impl VectorcraftApp {
                 *self.deferred_slot(pane) = Some(req);
                 break;
             }
+            // After a click the menus' states can be a frame or two older than the app: a request waits until a frame has
+            // drawn the new ones, and while one waits the next frame reads them. A hidden window draws no frame to wait for.
+            if self.menus.behind() && !self.viewport_hidden(ctx) {
+                self.deferred_control = Some(req);
+                ctx.request_repaint();
+                break;
+            }
             // Opening a window and capturing it may be queued together, before its first UI pass records
             // its viewport. Keep queue order and let it draw; the deadline above still bounds the wait.
             if req.method == "ui.screenshot" && matches!(self.with_control_origin(|app| control::screenshot_viewport(app, &req.params)), Ok(Ok(None)))
@@ -139,6 +146,11 @@ impl VectorcraftApp {
             // next frame takes the answer and the run's next slice.
             ctx.request_repaint();
         }
+    }
+
+    /// Whether a control request waits for a later frame or a capture for its window to settle.
+    pub(crate) fn control_waits(&self) -> bool {
+        self.deferred_control.is_some() || self.channel.as_ref().is_some_and(|channel| channel.captures.any_pending())
     }
 
     /// The UI phase of a pass egui keeps: counts it for settling and issues the captures that are
