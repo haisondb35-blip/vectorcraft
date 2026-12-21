@@ -1607,7 +1607,6 @@ pub fn pane(app: &mut crate::VectorcraftApp, ui: &mut egui::Ui) {
         api_settings(a, ui);
     }
     ui.add_space(4.0);
-    let input_h = 96.0;
     let name = a.provider.name();
     let intro = "Ask Claude or ChatGPT to draw or change the open artwork, arrange or style its objects, or describe it. Changes appear here as they are made and can be undone.";
     let intro = intro.replace("Claude", name);
@@ -1615,8 +1614,46 @@ pub fn pane(app: &mut crate::VectorcraftApp, ui: &mut egui::Ui) {
     let working = working.replace("Claude", name);
     let ask = "Ask Claude…";
     let ask = ask.replace("Claude", name);
-    let list_h = (ui.available_height() - input_h).max(80.0);
-    egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+    // The input box and its buttons stay at the bottom of the pane, however tall the box grows;
+    // the conversation scrolls in the room above them.
+    let mut send = false;
+    egui::Panel::bottom("assistant_input").resizable(false).show_separator_line(false).frame(egui::Frame::NONE).show_inside(ui, |ui| {
+        ui.separator();
+        let busy = a.busy();
+        let edit = egui::TextEdit::multiline(&mut a.input).hint_text(ask).desired_rows(2).desired_width(f32::INFINITY);
+        // The box stays editable while the assistant works: a disabled box drops the keyboard
+        // focus, and the keys typed next went to the document and the app's shortcuts instead.
+        let resp = egui::ScrollArea::vertical().id_salt("assistant_input_box").max_height(160.0).show(ui, |ui| ui.add(edit)).inner;
+        let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+        if enter {
+            // Enter sends; Shift+Enter is a new line. Drop the newline the key typed.
+            while a.input.ends_with('\n') {
+                a.input.pop();
+            }
+        }
+        // Enter while the assistant works keeps the text for when it is done.
+        send = enter && !busy;
+        ui.horizontal(|ui| {
+            if a.busy() {
+                if ui.button("Stop").clicked() {
+                    a.stop();
+                }
+            } else if ui.add_enabled(!a.input.trim().is_empty(), egui::Button::new("Send")).clicked() {
+                send = true;
+            }
+            if a.can_save_with_file() {
+                let mut on = a.save_with_file();
+                let tip = "Also keep this conversation inside the file when it is saved, so it opens with the file on another computer. Off: kept only on this computer.";
+                if ui.checkbox(&mut on, "Save chat with file").on_hover_text(tip).changed() {
+                    a.set_save_with_file(on);
+                }
+            }
+            if ui.add_enabled(!a.messages.is_empty(), egui::Button::new("New chat")).clicked() {
+                a.new_chat();
+            }
+        });
+    });
+    egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
         if a.messages.is_empty() {
             ui.label(egui::RichText::new(intro).color(t.text_dim));
         }
@@ -1650,37 +1687,6 @@ pub fn pane(app: &mut crate::VectorcraftApp, ui: &mut egui::Ui) {
                 ui.spinner();
                 ui.label(egui::RichText::new(working).color(t.text_dim));
             });
-        }
-    });
-    ui.separator();
-    let busy = a.busy();
-    let edit = egui::TextEdit::multiline(&mut a.input).hint_text(ask).desired_rows(2).desired_width(f32::INFINITY);
-    let resp = ui.add_enabled(!busy, edit);
-    let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-    if enter {
-        // Enter sends; Shift+Enter is a new line. Drop the newline the key typed.
-        while a.input.ends_with('\n') {
-            a.input.pop();
-        }
-    }
-    let mut send = enter;
-    ui.horizontal(|ui| {
-        if a.busy() {
-            if ui.button("Stop").clicked() {
-                a.stop();
-            }
-        } else if ui.add_enabled(!a.input.trim().is_empty(), egui::Button::new("Send")).clicked() {
-            send = true;
-        }
-        if a.can_save_with_file() {
-            let mut on = a.save_with_file();
-            let tip = "Also keep this conversation inside the file when it is saved, so it opens with the file on another computer. Off: kept only on this computer.";
-            if ui.checkbox(&mut on, "Save chat with file").on_hover_text(tip).changed() {
-                a.set_save_with_file(on);
-            }
-        }
-        if ui.add_enabled(!a.messages.is_empty(), egui::Button::new("New chat")).clicked() {
-            a.new_chat();
         }
     });
     if send {
