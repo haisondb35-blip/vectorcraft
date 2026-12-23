@@ -58,19 +58,23 @@ pub use file_font::{
 pub use fontdb::{
     CARRIED_FONTS_NOTE, CARRIED_STYLES_NOTE, CompositeCoverage, FALLBACK_FAMILY, FaceRequest, FontClass, FontDb, FontFace, FontLikeness, FontMatch,
     FontTraits, GENERIC_FAMILIES, GlyphAlternate, GlyphCategory, GlyphCategoryKind, GlyphOrigin, HostIndexError, IcfMargins, InstalledFace,
-    JoiningPosition, LentCompositeFonts, MAX_FILE_FACES, MISSING_FONTS_NOTE, MISSING_STYLES_NOTE, OutlineFormat, PlatformFontFiles,
-    RECENTLY_ADDED_WITHIN, RecentlyAdded, Refusal, Settled, StylisticSet, Substitution, SubstitutionKind, UnavailableFonts, UnloadedFile, WantedFont,
-    WantedFonts, app_font_dir, for_each_text, is_font_file, is_generic_family, is_suitcase, set_app_font_dir, set_platform_font_files,
-    set_platform_font_files_complete, set_user_font_dirs, set_user_font_dirs_confined, style_weight, system_font_dirs, user_font_dirs,
+    JoiningPosition, LentCompositeFonts, MAX_FILE_FACES, MISSING_FONTS_NOTE, MISSING_STYLES_NOTE, OTHER_FACES_NOTE, OpenedFont, OutlineFormat,
+    PlatformFontFiles, RECENTLY_ADDED_WITHIN, RecentlyAdded, Refusal, Settled, StylisticSet, Substitution, SubstitutionKind, UnavailableFonts,
+    UnloadedFile, WantedFont, WantedFonts, app_font_dir, for_each_text, is_font_file, is_generic_family, is_suitcase, set_app_font_dir,
+    set_platform_font_files, set_platform_font_files_complete, set_user_font_dirs, set_user_font_dirs_confined, style_weight, system_font_dirs,
+    user_font_dirs, with_deep_stack,
 };
 pub use hyphen::{hyphenation_exceptions, set_hyphenation_exceptions};
+pub use justify::is_format_control;
 pub use layout::{envelope_ink, layout_inputs, register_envelope_ink, shared_layout_inputs};
 use std::sync::Arc;
 pub use svg_glyph::{SvgGlyphReader, set_svg_glyph_reader};
 
 pub use kept::{KeptLayoutsFrame, LayoutSharing, LayoutStamp, keep_layout, share_layout, shared_layout, take_kept_layout};
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
-pub use layout::{decorations, drawn, fit_first_line, fit_source_lines, layout, layout_and_ink, layout_for_proof, layout_with, scaled};
+pub use layout::{
+    decorations, drawn, fit_first_line, fit_source_lines, in_file_fonts, layout, layout_and_ink, layout_for_proof, layout_with, scaled,
+};
 pub use shape::{
     aki_space, cased_chars, drawn_chars, drawn_clusters, has_single_ligature_segment, inseparable, kinsoku_set_from, line_breaks, line_start_space,
     repeat_base, shaped_texts, spacing_scale,
@@ -456,6 +460,10 @@ pub struct TextLayout {
     /// span between the brackets with what hangs outside them ([`Self::fit_scale`]'s first guess
     /// for Dynamic Text). `None` for other type and for a path with no length.
     pub path_fill: Option<(f64, f64)>,
+    /// Type on a path: how far along its path the first glyph starts, as the line is aligned (a
+    /// centred or right-aligned line without the tracking after its last character). `None` for
+    /// other type and for a path with no length.
+    pub path_start: Option<f64>,
     /// Inline graphics, in text order.
     pub inlines: Vec<InlineGlyph>,
     /// List markers, in text order.
@@ -482,6 +490,7 @@ impl Default for TextLayout {
             frames: Vec::new(),
             fit_scale: 1.0,
             path_fill: None,
+            path_start: None,
             inlines: Vec::new(),
             markers: Vec::new(),
             repeat_marks: Vec::new(),
@@ -676,6 +685,35 @@ pub fn caret_position(layout: &TextLayout, byte: usize) -> (Point, Point) {
     let d = dir(angle);
     let up = Vec2::new(d.y, -d.x);
     (pos + up * line.ascent, pos - up * line.descent)
+}
+
+/// At a horizontal bidirectional run boundary, the logical insertion offset has two physical positions.
+/// Returns the alternate segment at the preceding cluster's trailing edge, and the direction of the
+/// primary caret (the following cluster). Ordinary caret hit testing and navigation keep using
+/// [`caret_position`]. A wrap, a ligature interior, or two coincident edges has no alternate caret.
+pub fn alternate_caret_position(layout: &TextLayout, byte: usize) -> Option<(Point, Point, bool)> {
+    if layout.vertical || layout.on_path {
+        return None;
+    }
+    let line = layout.lines.get(layout.line_of(byte))?;
+    let glyphs = &layout.glyphs[line.glyph_start..line.glyph_end];
+    let after = glyphs.iter().find(|g| g.len > 0 && g.byte == byte)?;
+    let before_index = glyphs.iter().position(|g| g.len > 0 && g.byte + g.len == byte)?;
+    let before = &glyphs[before_index];
+    if after.rtl == before.rtl || after.warichu.is_some() || before.warichu.is_some() {
+        return None;
+    }
+    let (left, right) = cluster_extent(layout, glyphs, before_index)?;
+    let d = dir(before.angle);
+    let up = Vec2::new(d.y, -d.x);
+    let pos = Point::new(left, before.origin.y) + d * if before.rtl { 0.0 } else { right - left };
+    let top = pos + up * line.ascent;
+    let bottom = pos - up * line.descent;
+    let (primary, _) = caret_position(layout, byte);
+    if (primary - top).hypot2() < 1e-12 {
+        return None;
+    }
+    Some((top, bottom, after.rtl))
 }
 
 /// Byte offset nearest to the text-space point `p` (for clicking/dragging with the Type tool).

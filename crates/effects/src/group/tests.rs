@@ -1210,6 +1210,42 @@ fn clipping_path_members_past_the_member_limit_stay_as_they_are() {
     assert!((widths[0] - 120.0).abs() < 0.5 && (widths[1] - 120.0).abs() < 0.5 && (widths[2] - 100.0).abs() < 0.5, "{widths:?}");
 }
 
+/// The members a clipping group's Pathfinder effect takes count toward the member limit: with room
+/// for both of them it leaves its result, and with room for one the group keeps them and the effect.
+#[test]
+fn a_clipping_groups_pathfinder_effect_stays_live_past_the_member_limit() {
+    let member = |id: u64, x: f64| Arc::new(Node::path(NodeId(id), shapes::rectangle(Rect::new(x, 100.0, x + 100.0, 200.0)), black()));
+    // Room for a result of the two members, visited after them, as well.
+    for (room, cut) in [(4, true), (1, false)] {
+        let subtract = Effect { id: "pathfinder.subtract".into(), params: serde_json::json!({}), visible: true };
+        let clipping = with_effect(Node::group(NodeId(20), vec![member(2, 100.0), member(3, 150.0)]), subtract);
+        let mut clipped = Node::new(NodeId(5), NodeKind::Group { children: vec![Arc::new(clipping), Arc::new(square_at_100())], clip: true });
+        let _outer = DrawnFrame::enter().unwrap();
+        DRAWN.with(|d| d.set((1, crate::SYMBOL_ART_MAX_NODES - room)));
+        members_as_drawn(None, &mut clipped);
+        let clipping = clipped.children().unwrap()[0].clone();
+        assert_eq!(has_pathfinder(&clipping), !cut, "room for {room} members");
+        assert_eq!(clipping.children().unwrap().len(), if cut { 1 } else { 2 }, "room for {room} members");
+    }
+}
+
+/// The art that a nested clip group clips takes part in the Pathfinder effect of the clipping group
+/// around it, so it counts toward the member limit too: this effect takes four members.
+#[test]
+fn a_clipping_groups_pathfinder_effect_counts_the_art_of_a_nested_clip_group() {
+    let member = |id: u64, x: f64| Arc::new(Node::path(NodeId(id), shapes::rectangle(Rect::new(x, 100.0, x + 100.0, 200.0)), black()));
+    for (room, cut) in [(8, true), (3, false)] {
+        let subtract = Effect { id: "pathfinder.subtract".into(), params: serde_json::json!({}), visible: true };
+        let nested = Node::new(NodeId(6), NodeKind::Group { children: vec![member(3, 150.0), member(4, 160.0)], clip: true });
+        let clipping = with_effect(Node::group(NodeId(20), vec![member(2, 100.0), Arc::new(nested)]), subtract);
+        let mut clipped = Node::new(NodeId(5), NodeKind::Group { children: vec![Arc::new(clipping), Arc::new(square_at_100())], clip: true });
+        let _outer = DrawnFrame::enter().unwrap();
+        DRAWN.with(|d| d.set((1, crate::SYMBOL_ART_MAX_NODES - room)));
+        members_as_drawn(None, &mut clipped);
+        assert_eq!(has_pathfinder(&clipped.children().unwrap()[0]), !cut, "room for {room} members");
+    }
+}
+
 /// A compound clipping path with an effect of its own takes that effect when the member limit is
 /// reached among its paths: with room for one more member, the first path (at 100 to 200) takes
 /// its Offset Path, the second (at 300 to 400) goes in as it is, and the compound path's Offset
@@ -2735,4 +2771,29 @@ fn review11_clipping_container_keeps_own_paint() {
     let mut found = false;
     art.walk(&mut |n| found |= n.appearance.fill_paint() == red);
     assert!(found, "container fill survives the frame-first wrapper");
+}
+
+#[test]
+fn a_symbol_in_linked_mask_art_follows_the_projection() {
+    let projection = [1.0, 0.2, 3.0, 0.1, 1.0, 2.0, 0.01, 0.02, 1.0];
+    let attachment = vectorcraft_doc::PerspectiveAttachment { projection: Some(projection), ..Default::default() };
+    let h = attachment.homography().unwrap();
+    let square = white_square(4);
+    let mut projected_square = square.clone();
+    crate::reshape::project_leaves(&mut projected_square, &h, None);
+    for (owner, linked) in [(white_square(1), true), (image_node(1), true), (white_square(1), false)] {
+        for inner_linked in [true, false] {
+            let symbol = Node::new(NodeId(2), NodeKind::SymbolInstance { symbol: "Mask".into(), xf: craft_geom::Affine::IDENTITY });
+            let symbol = masked_by(symbol, square.clone(), inner_linked);
+            let art = masked_by(owner.clone(), symbol, linked);
+            let mut group = Node::group(NodeId(3), vec![Arc::new(art)]);
+            crate::reshape::project_leaves(&mut group, &h, None);
+            let [owner] = group.children().unwrap().as_slice() else { panic!("the projected group keeps its one member") };
+            let mask = owner.extras().mask.as_ref().expect("the opacity mask is retained");
+            assert_eq!(mask.art.projection().map(|p| p.to_array()), linked.then_some(projection));
+            let inner = mask.art.extras().mask.as_ref().expect("the symbol mask is retained");
+            let expected = if linked && inner_linked { &projected_square } else { &square };
+            assert_eq!(inner.art.path_data(), expected.path_data(), "outer link {linked}, inner link {inner_linked}");
+        }
+    }
 }

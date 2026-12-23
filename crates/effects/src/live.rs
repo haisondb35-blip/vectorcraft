@@ -42,6 +42,8 @@ pub fn outline_object(doc: Option<&Document>, n: &Node) -> Option<Node> {
             let mut art = doc.place_symbol_art_reserving(symbol, &art, *xf, |most| {
                 live::reserve_placement_work(|| most.saturating_sub(source_count as u64) as usize)
             })?;
+            // The instance draws the definition's root even when the definition is hidden.
+            art.visible = true;
             let turn = vectorcraft_doc::orient::placed_turn(n.bbox_angle, *xf);
             if turn != 0.0 {
                 art.turn_boxes(turn);
@@ -51,6 +53,14 @@ pub fn outline_object(doc: Option<&Document>, n: &Node) -> Option<Node> {
             Some(out)
         }
         _ => outline_text(n),
+    }
+}
+
+/// Bake the geometry effects of a clipping member while keeping its paints and clipping geometry.
+pub(crate) fn bake_clip_appearance(n: &Node) -> Option<Node> {
+    match n.kind {
+        NodeKind::Path { clipping: false, guide: false, .. } | NodeKind::Compound { .. } => crate::clip::with_clip_effects_applied(n),
+        _ => None,
     }
 }
 
@@ -73,6 +83,7 @@ fn with_hooks<R>(doc: Option<&Document>, origin: Vec2, f: impl FnOnce(Hooks) -> 
         outline: Some(&outline),
         appearance: Some(&appearance),
         type_appearance: Some(&type_appearance),
+        clip_appearance: Some(&bake_clip_appearance),
         pattern: Some(&tiles),
         symbols: doc,
         ..Default::default()
@@ -108,6 +119,20 @@ pub fn expanded_live_group_charged(doc: Option<&Document>, n: &Node, left: &mut 
     with_hooks(doc, Vec2::ZERO, |h| live::expanded_group_charged(n, h, left))
 }
 
+/// [`expanded_live_group_charged`] with `appearance` in place of [`bake_appearance`] for the paths
+/// that an envelope with Distort Appearance bends, retaining hidden members without expanding their art.
+pub fn expanded_live_group_charged_with(
+    doc: Option<&Document>,
+    n: &Node,
+    appearance: &dyn Fn(&Node) -> Option<Node>,
+    left: &mut usize,
+) -> Option<(Node, usize)> {
+    with_hooks(doc, Vec2::ZERO, |h| {
+        let hooks = Hooks { appearance: Some(appearance), visible_appearance_only: true, ..h };
+        live::expanded_group_charged(n, hooks, left)
+    })
+}
+
 /// Evaluate a live object for drawing into a plain group.
 pub fn expanded_live_group_for_drawing(doc: Option<&Document>, n: &Node) -> Node {
     with_drawing_hooks(doc, |h| live::expanded_group_hooks(n, h))
@@ -117,6 +142,12 @@ pub fn expanded_live_group_for_drawing(doc: Option<&Document>, n: &Node) -> Node
 /// what the exporters write for live objects.
 pub fn expand_live_deep(doc: Option<&Document>, n: &Node) -> Node {
     with_hooks(doc, Vec2::ZERO, |h| live::expand_deep_hooks(n, h))
+}
+
+/// [`expand_live_deep`], with the groups that hold the copies of distorted Repeaters marked
+/// ([`vectorcraft_doc::NodeExtras::repeater_copies`]).
+pub(crate) fn expand_live_deep_marked(doc: &Document, n: &Node) -> Node {
+    with_hooks(Some(doc), Vec2::ZERO, |h| live::expand_deep_hooks(n, Hooks { mark_repeater_copies: true, ..h }))
 }
 
 /// Recursively evaluate live objects for drawing, checking only drawn appearance when outlines must be complete.

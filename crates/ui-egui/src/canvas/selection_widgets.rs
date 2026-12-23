@@ -158,16 +158,10 @@ impl Layout {
     ) -> Self {
         let mut l = Layout::default();
         let at = |p: Point| view.to_screen(p);
-        // Where a press on a bounding-box handle still counts: the circle around the handle that holds its square reach.
-        let box_reach = (select::bbox_handle_reach(cx) * std::f64::consts::SQRT_2) as f32;
-        let boxes: Vec<(Pos2, f32)> = select::bbox_handle_points(cx).into_iter().map(|p| (at(p), box_reach)).collect();
-        let centre_reach = (cx.point_tol() * cx.zoom) as f32;
-        let centres: Vec<(Pos2, f32)> = select::shown_centers(cx).into_iter().map(|(_, p)| (at(p), centre_reach)).collect();
-        let move_cursor = tool_cursor(vectorcraft_tools::Cursor::Move);
-
         if show.nine
             && let Some(e) = cx.doc.edited_nine_slice()
         {
+            let move_cursor = tool_cursor(vectorcraft_tools::Cursor::Move);
             for (_, a, b) in e.lines() {
                 let ends = [at(a), at(b)];
                 if ends.iter().all(|p| p.is_finite()) {
@@ -186,6 +180,11 @@ impl Layout {
             l.item(Widget::Shaper, HitShape::circle(c, shaperwidget::RADIUS_PX + 1.0), arrow, 0);
         }
         if show.selecting && cx.show_bbox {
+            // Where a press on a bounding-box handle still counts: the circle around the handle that holds its square reach.
+            let box_reach = (select::bbox_handle_reach(cx) * std::f64::consts::SQRT_2) as f32;
+            let boxes: Vec<(Pos2, f32)> = select::bbox_handle_points(cx).into_iter().map(|p| (at(p), box_reach)).collect();
+            let centre_reach = (cx.point_tol() * cx.zoom) as f32;
+            let centres: Vec<(Pos2, f32)> = select::shown_centers(cx).into_iter().map(|(_, p)| (at(p), centre_reach)).collect();
             l.repeat_widgets(cx, view, &boxes, &centres, repeater_drag, radial_drag);
             if show.trace && !cx.outline {
                 l.trace_divider(cx, view, boxes.iter().copied().chain(centres).collect());
@@ -211,14 +210,14 @@ impl Layout {
                 let line = HitShape::polyline_within(ends.to_vec(), false, mirror::REACH);
                 self.item(Widget::Mirror, HitShape::excluding(line, boxes.to_vec()), tool_cursor(vectorcraft_tools::Cursor::Move), 0);
                 for (end, doc_end) in ends.iter().zip(axis.ends) {
-                    if let Some(c) = mirror::cursor(cx, doc_end) {
+                    if let Some(c) = axis.cursor_at(cx, doc_end) {
                         self.item(Widget::Mirror, HitShape::circle(*end, mirror::END_REACH), tool_cursor(c), 1);
                     }
                 }
                 self.item(Widget::Mirror, HitShape::circle(centre, mirror::REACH), tool_cursor(vectorcraft_tools::Cursor::Move), 1);
             }
         }
-        if let Some(g) = repeat_grid::GridHandles::of(cx.doc, cx.selection, select::selection_box(cx), cx.zoom) {
+        if let Some(g) = repeat_grid::GridHandles::of(cx.doc, cx.selection, select::stored_selection_box(cx), cx.zoom) {
             let half = f64::from(repeat_grid::SLIDER_HALF) / cx.zoom;
             for (part, p) in g.parts_iter() {
                 let c = at(p);
@@ -252,7 +251,7 @@ impl Layout {
                 }
             }
         }
-        if let Some(h) = repeat_radial::RadialHandles::of(cx.doc, cx.selection, select::selection_box(cx), cx.zoom)
+        if let Some(h) = repeat_radial::RadialHandles::of(cx.doc, cx.selection, select::stored_selection_box(cx), cx.zoom)
             .map(|h| h.with_center(radial_drag.map_or(cx.radial_repeat_center, repeat_radial::RadialDrag::center_handle)))
         {
             let centre = at(h.center);
@@ -496,7 +495,7 @@ impl Drag {
             Drag::Mirror(d) => d.drag(cx, p, mods),
             Drag::Grid(d) => d.drag(p),
             Drag::Radial(d) => d.drag(p),
-            Drag::Repeater(d) => d.drag(p),
+            Drag::Repeater(d) => d.drag(p, mods),
             Drag::Trace(d) => d.drag(cx, p),
             Drag::Nine(d) => d.drag(cx, p),
         }
@@ -564,11 +563,13 @@ pub(super) fn plan(app: &mut VectorcraftApp, held: &mut Option<Held>, widget: Wi
             })
             .unwrap_or_default(),
         // Released away from where the press last held the pointer, the drag goes there first: the release keeps
-        // what a drag to that point shows.
+        // what a drag to that point shows. A Repeater's handle also takes the release's Shift where the pointer
+        // did not move; its drag gives no action when the options stay the same.
         Gesture::Release(p) => held
             .take()
             .map(|mut h| {
-                let mut out = if h.at == p { vec![] } else { h.drag.drag(cx, p, mods) };
+                let shown = h.at == p && !matches!(h.drag, Drag::Repeater(_));
+                let mut out = if shown { vec![] } else { h.drag.drag(cx, p, mods) };
                 out.extend(h.drag.finish());
                 out
             })

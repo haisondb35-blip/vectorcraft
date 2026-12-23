@@ -1,5 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+
+use vectorcraft_doc::AnchorRef;
+use vectorcraft_doc::hit::{HeldKeys, drawn_transforms, placed_within};
 
 use super::align::choice;
 use super::pixelgrid::{aligned_symbols, in_aligned_compound, keep_compound_aligned_at};
@@ -8,9 +12,10 @@ use super::transform::{
     TRANSFORM_SWITCHES, about, apply_bounds_transform, check_origin, resize_type_area, scaling, scaling_options, transform_node, transforms_objects,
 };
 use super::{
-    Affine, Document, EngineError, NodeId, OrientedBox, Point, Rect, Result, Scaling, Session, Value, bad, bool_or, check_numbers, check_switches,
-    effects, f64_or, json, point_param, selected_roots_to_transform, snaps_after_edit,
+    Affine, Document, EngineError, Node, NodeId, NodeKind, OrientedBox, PathData, Point, Rect, Result, Scaling, Session, Value, Vec2, bad, bool_or,
+    check_numbers, check_switches, effects, f64_or, json, outermost, point_param, selected_roots_to_transform, snaps_after_edit,
 };
+use crate::cmd::oncanvas::{is_drawn, measured_doc};
 use crate::session::finish_snap_candidate;
 
 pub(super) fn set_bounds(s: &mut Session, p: &Value) -> Result<Value> {
@@ -112,6 +117,10 @@ fn bounds_transform(s: &Session, p: &Value, ids: Vec<NodeId>, least: f64, anchor
         return Ok(first);
     }
     let st = s.doc()?;
+    // The pixel grid holds objects where they are stored, which says nothing of a size on the canvas.
+    if matches!(measured_doc(st, p, &first.ids), Cow::Owned(_)) {
+        return Ok(first);
+    }
     let paths = st.doc.index_paths(first.ids.iter().copied());
     let (aligned, aligned_members) = pixel_aligned_art(st, &paths);
     if !aligned && aligned_members.is_empty() {
@@ -201,7 +210,7 @@ fn snapped_anchor_box(s: &Session, p: &Value, xf: Affine, required_partners: Opt
     if xf != Affine::IDENTITY {
         crate::cmd::path::transform_selected(Arc::make_mut(&mut after), &st.selection, &mut selection, &Default::default(), xf, sc, interpolate)
             .ok()?;
-        if !finish_snap_candidate(st, &mut after, &mut selection, required_partners).ok()? {
+        if !finish_snap_candidate(st, &mut after, &mut selection, required_partners, None).ok()? {
             return None;
         }
     } else if required_partners.is_some() {
@@ -229,6 +238,93 @@ fn pixel_aligned_art(st: &crate::DocState, paths: &HashMap<NodeId, Vec<usize>>) 
         d.index_paths(ge.members.iter().map(|&(id, _)| id)).into_iter().filter_map(|(id, q)| snaps(&q).then_some(id)).collect()
     });
     (false, members)
+}
+
+impl Session {
+    /// Whether the pixel grid would hold pixel-aligned art of the selection back when an arrow nudge moves it by
+    /// `delta` on the canvas: the snap after the move leaves an anchor or a symbol instance no farther along than it
+    /// was. The nudge is tried on a copy of the document, and only when the selection can snap.
+    pub fn pixel_grid_holds_nudge(&self, delta: Vec2) -> bool {
+        self.nudge_held(delta).unwrap_or(false)
+    }
+
+    fn nudge_held(&self, delta: Vec2) -> Option<bool> {
+        let st = self.active()?;
+        let ids = outermost(&st.doc, st.selection.objects.clone());
+        let paths = st.doc.index_paths(ids.iter().copied());
+        if !pixel_aligned_art(st, &paths).0 {
+            return Some(false);
+        }
+        let mut after = st.doc.clone();
+        let mut selection = st.selection.clone();
+        crate::cmd::path::move_drawn(Arc::make_mut(&mut after), &mut selection, delta, self.prefs.interpolate_control_points).ok()?;
+        let keys = HeldKeys::of(&st.doc, ids.iter().copied());
+        finish_snap_candidate(st, &mut after, &mut selection, None, Some(&keys)).ok()?;
+        let symbols = aligned_symbols(&st.doc);
+        let editing = st.doc.symbol_edit.as_ref().filter(|edit| st.doc.symbol_pixel_aligned(&edit.symbol)).map(|edit| edit.layer);
+        // The points are compared where the canvas draws them: a blend can draw a key turned or away from where it is stored.
+        let frames = |doc: &Document| drawn_transforms(doc, ids.iter().copied()).into_iter().collect::<HashMap<_, _>>();
+        let (drawn_from, drawn_to) = (frames(&st.doc), frames(&after));
+        Some(ids.iter().any(|id| {
+            let Some(path) = paths.get(id) else { return false };
+            let (Some(was), Some(now)) = (st.doc.node_at(path), after.node_at(path)) else { return false };
+            let frame = |frames: &HashMap<NodeId, Affine>| frames.get(id).copied().unwrap_or(Affine::IDENTITY);
+            let in_symbol = editing.is_some_and(|layer| st.doc.layer_of(*id) == Some(layer));
+            let trial = Trial { from: frame(&drawn_from), to: frame(&drawn_to), by: delta, in_symbol };
+            if let Some(anchors) = st.selection.anchors.get(id) {
+                let (Some(from), Some(to), Some(moved)) = (was.path_data(), now.path_data(), selection.anchors.get(id)) else { return false };
+                let points = |path: &PathData, at: &BTreeSet<AnchorRef>| -> Vec<Point> {
+                    at.iter().filter_map(|&(si, ai)| Some(path.subpaths.get(si)?.anchors.get(ai)?.p)).collect()
+                };
+                return trial.held_back(&points(from, anchors), &points(to, moved));
+            }
+            trial.art_held_back(was, now, in_aligned_compound(&st.doc, path), &symbols)
+        }))
+    }
+}
+
+/// A move by `by` on the canvas tried on an object, with what draws the object's stored points before and after it.
+struct Trial {
+    from: Affine,
+    to: Affine,
+    by: Vec2,
+    /// The object is art of a pixel-aligned symbol being edited, whose paths and masks all snap.
+    in_symbol: bool,
+}
+
+impl Trial {
+    /// Whether the move that took `was` to `now` left pixel-aligned art in it behind ([`Trial::held_back`]): an anchor
+    /// of a pixel-aligned path, or of any path when `aligned`, or an instance of one of `symbols`. The art of linked
+    /// opacity masks moves with the object, so it counts too.
+    fn art_held_back(&self, was: &Node, now: &Node, aligned: bool, symbols: &HashMap<String, Affine>) -> bool {
+        let aligned = aligned || self.in_symbol || was.extras().pixel_aligned;
+        if let (Some(from), Some(to)) = (&was.extras().mask, &now.extras().mask)
+            && from.linked
+            && self.art_held_back(&from.art, &to.art, false, symbols)
+        {
+            return true;
+        }
+        match (&was.kind, &now.kind) {
+            (NodeKind::Path { path: from, .. }, NodeKind::Path { path: to, .. }) => {
+                let points = |path: &PathData| path.anchors().map(|(_, _, a)| a.p).collect::<Vec<_>>();
+                aligned && self.held_back(&points(from), &points(to))
+            }
+            (NodeKind::SymbolInstance { symbol, xf: from, .. }, NodeKind::SymbolInstance { xf: to, .. }) => {
+                symbols.contains_key(symbol) && self.held_back(&[from.translation().to_point()], &[to.translation().to_point()])
+            }
+            _ => {
+                let (from, to) = (was.children().map_or(&[][..], Vec::as_slice), now.children().map_or(&[][..], Vec::as_slice));
+                from.len() == to.len() && from.iter().zip(to).any(|(was, now)| self.art_held_back(was, now, aligned, symbols))
+            }
+        }
+    }
+
+    /// Whether a point of `from` got nowhere along the move on its way to its counterpart in `to`, within a millionth of
+    /// a point. The pixel grid either puts a coordinate back or takes it to a pixel.
+    fn held_back(&self, from: &[Point], to: &[Point]) -> bool {
+        let gone = |a: &Point, b: &Point| (self.to * *b - self.from * *a).dot(self.by);
+        from.len() == to.len() && from.iter().zip(to).any(|(a, b)| gone(a, b) <= 1e-6 * self.by.hypot())
+    }
 }
 
 /// A requested page reference or explicit origin is used before snapping. The actual edit
@@ -267,7 +363,7 @@ fn snapped_box(
     let at = || ids.iter().filter_map(|id| paths.get(id)).map(Vec::as_slice);
     if xf != Affine::IDENTITY || copy {
         transform_and_snap(Arc::make_mut(&mut after), at(), xf, sc, bool_or(p, "typeAreas", false));
-        if !finish_snap_candidate(st, &mut after, &mut selection, required_partners).ok()? {
+        if !finish_snap_candidate(st, &mut after, &mut selection, required_partners, None).ok()? {
             return None;
         }
     } else if required_partners.is_some() {
@@ -280,7 +376,7 @@ fn snapped_box(
 fn transform_and_snap<'a>(d: &mut Document, at: impl Iterator<Item = &'a [usize]> + Clone, xf: Affine, sc: Scaling, areas: bool) {
     for q in at.clone() {
         if let Some(n) = d.node_mut_at(q)
-            && !(areas && resize_type_area(n, xf, sc.patterns))
+            && !(areas && resize_type_area(n, xf, sc.patterns.then_some(xf)))
         {
             transform_node(n, xf, sc, true);
         }
@@ -305,27 +401,35 @@ fn bounds_transform_sized(s: &Session, p: &Value, ids: Vec<NodeId>, least: f64, 
     }
     let how = s.bounds_measure();
     let sizing = given(p, "width") || given(p, "height");
-    let d = &st.doc;
-    let anchor_bounds = || {
-        if sizing && origin.is_none() {
-            effects::preview::checked_anchor_bounds_with(&st.selection, d, how).map_err(|_| symbol_geometry_limit())
-        } else {
-            Ok(effects::preview::anchor_page_readout_with(&st.selection, d, how).map(|readout| readout.rect))
+    let shown = measured_doc(st, p, &ids);
+    let d = &*shown;
+    let anchor_bounds = || -> Result<_> {
+        if st.selection.anchors.is_empty() {
+            return Ok(None);
         }
+        let drawn = is_drawn(p);
+        let whole = st.selection.whole();
+        let whole = if drawn { crate::cmd::outermost(&st.doc, whole) } else { whole };
+        let objects = if sizing && origin.is_none() {
+            effects::preview::checked_bounds_of_with(d, &whole, how).map_err(|_| symbol_geometry_limit())?
+        } else {
+            effects::preview::page_bounds_readout_with(d, &whole, how).map(|readout| readout.rect)
+        };
+        let anchors = if drawn { st.selection.drawn_anchors_box(&st.doc) } else { st.selection.anchors_box(d) };
+        Ok(craft_geom::union_opt(objects, anchors).map(|bounds| (bounds, anchors, whole)))
     };
     if anchors
         && transforms_objects(p)
         && !bool_or(p, "copy", false)
-        && let Some(bounds) = anchor_bounds()?
+        && let Some((bounds, anchors, whole)) = anchor_bounds()?
     {
         if origin.is_some() {
             return Err(bad("object.setBounds", "origin cannot be given with anchor points selected"));
         }
-        let whole = st.selection.whole();
         let (xf, fit) = if page
             && sizing
             && !whole.is_empty()
-            && let Some(anchors) = st.selection.anchors_box(d)
+            && let Some(anchors) = anchors
         {
             fitted_size(s, p, &whole, 0.0, page, size, Some(anchors))?
         } else {
@@ -352,6 +456,18 @@ fn bounds_transform_sized(s: &Session, p: &Value, ids: Vec<NodeId>, least: f64, 
     Ok(Bounds { ids, xf, anchors: false, sizing: Some(fit) })
 }
 
+/// The flat registration point for a singular size transform, when the requested origin is the
+/// drawn registration of one projected symbol. Arbitrary origins retain their ordinary meaning.
+fn singular_registration_origin(d: &Document, ids: &[NodeId], point: Point) -> Option<Point> {
+    let [id] = ids else { return None };
+    let node = d.node(*id)?;
+    if !matches!(node.kind, vectorcraft_doc::NodeKind::SymbolInstance { .. }) || node.projection().is_none() {
+        return None;
+    }
+    let (flat, projected) = d.instance_registration_points(node, &d.symbol_boxes())?;
+    (projected == Some(point)).then_some(flat)
+}
+
 /// Fit whole objects and, for a mixed Page selection, the selected anchor coordinates.
 fn fitted_size(
     s: &Session,
@@ -362,7 +478,8 @@ fn fitted_size(
     size: Option<[f64; 2]>,
     anchors: Option<Rect>,
 ) -> Result<(Affine, BoundsSize)> {
-    let d = &s.doc()?.doc;
+    let shown = measured_doc(s.doc()?, p, ids);
+    let d = &*shown;
     let how = s.bounds_measure();
     let refi = reference_index(p)?;
     let origin = point_param(p, "origin");
@@ -420,8 +537,18 @@ fn fitted_size(
     let resize_areas = anchors.is_none() && transforms_objects(p) && bool_or(p, "typeAreas", false);
     let areas = || roots().filter_map(area_text);
     let reflows_area = resize_areas && areas().next().is_some();
-    let keep_origin = |xf: Affine| origin.map_or(xf, |o| Affine::translate(o - xf * o) * xf);
+    // A singular affine leaves a perspective attachment's projection in place. When the
+    // origin is the selected symbol's drawn registration point, keep its flat point instead.
+    // The decision uses the fitted transform, since even a zero request can fit a nonzero scale.
+    let singular_registration =
+        origin.filter(|_| s.prefs.use_registration_point_for_symbol).and_then(|point| singular_registration_origin(d, ids, point));
+    let keep_origin = |xf: Affine| {
+        let origin = singular_registration.filter(|_| !craft_geom::Homography::affine_is_invertible(xf)).or(origin);
+        origin.map_or(xf, |o| Affine::translate(o - xf * o) * xf)
+    };
     let recuts_corners = |keep| keep && roots().any(has_live_corners) || roots().any(|n| symbols.has_legacy_corners(n));
+    // A blend places its keys along its path again after a scale, which can turn them further.
+    let places_keys = roots().any(|n| placed_within(n).is_some());
     let rebuilds_uniformly = |k| roots().any(|n| symbols.rebuilds_at_uniform_scale(n, k));
     let rebuilds_geometry = |sx: f64, sy: f64| {
         if sx == sy { rebuilds_uniformly(sx) } else { roots().any(|n| symbols.rebuilds_when_scaled(n)) }
@@ -476,7 +603,7 @@ fn fitted_size(
         let mut bounds = anchors.map(|b| xf.transform_rect_bbox(b));
         for root in roots() {
             let mut n = root.clone();
-            if !(resize_areas && resize_type_area(&mut n, xf, sc.patterns)) {
+            if !(resize_areas && resize_type_area(&mut n, xf, sc.patterns.then_some(xf))) {
                 if origin.is_some() && resize_areas && area_text(root).is_some() {
                     return None;
                 }
@@ -582,6 +709,7 @@ fn fitted_size(
             let closed = closed_fit(sx, sy);
             let preview = s.prefs.use_preview_bounds;
             measure_art = reflows_area
+                || places_keys
                 || k < 0.0
                 || recuts_corners(options.keep_corners)
                 || rebuilds_geometry(sx, sy)
@@ -639,7 +767,8 @@ fn fitted_size(
             };
             // Reflection exchanges the two edges on an axis. Live layout and corners can
             // also rebuild after an unlinked resize, including inside placed symbols.
-            let rebuild_fit = rebuilds_geometry(sx, sy) || recuts_corners(page || options.keep_corners) || page && (w < 0.0 || h < 0.0);
+            let rebuild_fit =
+                places_keys || rebuilds_geometry(sx, sy) || recuts_corners(page || options.keep_corners) || page && (w < 0.0 || h < 0.0);
             // The drawn fit can change the stroke on a zero-width or zero-height path by
             // scaling that axis. The geometric span solver leaves such an axis fixed.
             let stroke_only = stroke_axes.into_iter().any(|scales| scales);
@@ -705,7 +834,7 @@ fn fitted_size(
     let xf = finite_bounds_transform(keep_origin(xf))?;
     if origin.is_some()
         && resize_areas
-        && roots().filter(|root| area_text(root).is_some()).any(|root| !resize_type_area(&mut root.clone(), xf, options.patterns))
+        && roots().filter(|root| area_text(root).is_some()).any(|root| !resize_type_area(&mut root.clone(), xf, options.patterns.then_some(xf)))
     {
         return Err(bad("object.setBounds", "the origin would put an area type frame outside its allowed range"));
     }
@@ -1078,7 +1207,8 @@ fn scaling_box(d: &Document, ids: &[NodeId], frame: &OrientedBox, art_strokes: b
     let symbols = if art_strokes { symbols } else { symbols.without_art_strokes() };
     let to_local = frame.to_doc().inverse();
     ids.iter().filter_map(|id| d.node(*id)).try_fold(None, |acc, n| {
-        let b = n.transform_bounds_in(&symbols, to_local, true);
+        let placed = placed_within(n);
+        let b = placed.as_ref().unwrap_or(n).transform_bounds_in(&symbols, to_local, true);
         if symbols.bounds_work_limit_hit() { Err(symbol_geometry_limit()) } else { Ok(craft_geom::union_opt(acc, b)) }
     })
 }

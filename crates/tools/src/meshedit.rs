@@ -142,11 +142,12 @@ impl<'a> EditPoints<'a> {
     }
 
     /// Every point, in the order of their numbers.
-    fn each(&self) -> Box<dyn Iterator<Item = Point> + '_> {
-        match self {
-            Self::Grid(g) => Box::new(g.points.iter().map(|q| q.p)),
-            Self::Outline(path) => Box::new(path.anchors().map(|(.., a)| a.p)),
-        }
+    fn each(&self) -> impl Iterator<Item = Point> + '_ {
+        let (grid, outline) = match self {
+            Self::Grid(g) => (g.points.as_slice(), &[][..]),
+            Self::Outline(path) => (&[][..], path.subpaths.as_slice()),
+        };
+        grid.iter().map(|q| q.p).chain(outline.iter().flat_map(|sp| sp.anchors.iter().map(|a| a.p)))
     }
 
     /// The numbers of the points `keep` accepts.
@@ -302,19 +303,26 @@ impl MeshEdit {
     /// The picked points that still apply: of editable meshes `shown` accepts, in range.
     fn live(&self, cx: &ToolContext, shown: &dyn Fn(NodeId) -> bool) -> MeshPoints {
         let editable = cx.doc.editable();
-        let mut out: Vec<(NodeId, usize, Vec<usize>)> = vec![];
+        let mut out = MeshPoints::new();
+        let mut current_id = None;
+        let mut len = 0;
         for &(id, i) in self.picked.iter() {
-            if out.last().is_none_or(|(last, ..)| *last != id) {
-                let len = if shown(id) && editable(id) { cx.doc.node(id).and_then(EditPoints::of).map_or(0, |q| q.count()) } else { 0 };
-                out.push((id, len, vec![]));
+            if current_id != Some(id) {
+                len = if shown(id) && editable(id) { cx.doc.node(id).and_then(EditPoints::of).map_or(0, |q| q.count()) } else { 0 };
+                current_id = Some(id);
             }
-            if let Some((_, len, v)) = out.last_mut()
-                && i < *len
+            if i >= len {
+                continue;
+            }
+            if let Some((last, indices)) = out.last_mut()
+                && *last == id
             {
-                v.push(i);
+                indices.push(i);
+            } else {
+                out.push((id, vec![i]));
             }
         }
-        out.into_iter().filter(|(.., v)| !v.is_empty()).map(|(id, _, v)| (id, v)).collect()
+        out
     }
 
     /// A press at `p` on `grab`, among the meshes `ids`: a handle drag, or a point picked as
