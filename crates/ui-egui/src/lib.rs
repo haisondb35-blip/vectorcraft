@@ -90,6 +90,7 @@ pub mod place;
 pub mod placing;
 pub mod plugin_runs;
 pub mod prefs_dialog;
+mod preset_keys;
 pub mod print;
 pub mod recovery;
 pub mod render_worker;
@@ -148,6 +149,7 @@ mod services;
 
 pub use app::MAX_RECENT_FONTS;
 pub use caches::{CacheKey, CanvasCache, LivePaintGapsCache, Perf, PlacedKey, PrintTilingCache, SliceCache};
+pub use canvas::InvertTriangles;
 #[cfg(test)]
 pub(crate) use services::browsable_url;
 pub use services::{DownloadFn, ExistsFn, Inbox, ReadFn, SaveStreamFn, SaveWriteFn, ScreenDensity, ScreenPpi, Services, WriteFn};
@@ -305,6 +307,9 @@ pub struct VectorcraftApp {
     /// The font list and the font download running ([`font_downloads`]). The web has none.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) font_downloads: font_downloads::Runtime,
+    /// The Retype panel's fonts to download that look like the selection ([`panels::retype::similar`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) similar_fonts: panels::retype::similar::Similar,
     /// Save Changes to File Automatically's timer ([`autosave`]).
     pub autosave: autosave::Timer,
     /// Data Recovery's timer and startup question ([`recovery`]).

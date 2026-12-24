@@ -719,7 +719,7 @@ fn drag_selects_and_overlay_highlights() {
     tool.pointer(&c, &PointerEvent::new(PointerKind::Up, b.x + 0.1, b.y));
     assert_eq!(tool.sel(), (7, 9));
     let o = tool.overlays(&c);
-    assert!(o.iter().any(|o| matches!(o, Overlay::Highlight { .. })));
+    assert!(o.iter().any(|o| matches!(o, Overlay::TextSelection { .. })));
     let opts = tool.options();
     assert_eq!((opts["start"].as_u64(), opts["end"].as_u64()), (Some(7), Some(9)));
 }
@@ -1038,6 +1038,29 @@ fn shift_switches_between_the_horizontal_and_the_vertical_type_tool() {
     let acts = gesture(&mut tool, &c, (300.0, 300.0), Some((400.0, 400.0)), SHIFT, Mods::default());
     let (cmd, params) = made(&acts).unwrap_or_else(|| panic!("{acts:?}"));
     assert_eq!((cmd, &params["area"], &params["vertical"]), ("text.create", &json!({"width": 100.0, "height": 100.0}), &json!(true)));
+}
+
+/// The character settings chosen with no type selected go with the command that makes the type, for a
+/// click, a dragged frame and type in or on a path; with none chosen the command has no `attrs`.
+#[test]
+fn new_type_takes_the_settings_chosen_with_no_type_selected() {
+    let (d, _) = crate::testutil::doc_with_rect();
+    let (sel, p) = (Selection::default(), paint());
+    let mut c = cx(&d, &sel, &p);
+    let attrs = json!({"size": 30.0, "features": ["frac"]});
+    for chosen in [None, Some(&attrs)] {
+        c.new_type_attrs = chosen.and_then(Value::as_object);
+        for (id, from, to) in [
+            ("type", (400.0, 400.0), None),
+            ("type", (300.0, 300.0), Some((400.0, 400.0))),
+            ("areaType", (100.0, 150.0), None),
+            ("typeOnPath", (150.0, 100.0), None),
+        ] {
+            let acts = gesture(&mut TypeTool::new(id), &c, from, to, Mods::default(), Mods::default());
+            let (_, params) = made(&acts).unwrap_or_else(|| panic!("{id}: {acts:?}"));
+            assert_eq!(params.get("attrs"), chosen, "{id}");
+        }
+    }
 }
 
 /// Alt held at the press makes the new type as Type on a Path would with the Area Type tools and
@@ -2009,7 +2032,7 @@ fn type_overlays_keep_a_selected_storys_layouts() {
     tool.start_editing(ids[0], 0);
     tool.set_option("selectAll", &story);
     assert_eq!(tool.story_others(&c).len(), 3);
-    let highlights = |o: &[Overlay]| o.iter().filter(|o| matches!(o, Overlay::Highlight { color: [60, 120, 255, 90], .. })).count();
+    let highlights = |o: &[Overlay]| o.iter().filter(|o| matches!(o, Overlay::TextSelection { .. })).count();
     let (first, n) = counted(|| tool.overlays(&c));
     assert!(n > 0);
     let (second, n) = counted(|| tool.overlays(&c));

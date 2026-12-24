@@ -1383,7 +1383,7 @@ impl HeldConfirm {
 /// `sent`, the request's params, holds ([`handle`]), and the recovery folders outside the read root
 /// that are in use or that a failure message named, with each folder on the way to one that the reply
 /// writes as a whole path ([`writes_whole_path`]): a failure names a file or a missing folder there.
-/// The `path` and `files` entries of the reply's
+/// The `path`, `errorLogPath` and `files` entries of the reply's
 /// `result`, at any depth, that name a file the request gave inside the write roots, the file it
 /// wrote, stay as given ([`written_paths`]).
 fn hide_in_reply(app: &VectorcraftApp, reply: &mut Value, sent: &Value, before: Hiding) {
@@ -1451,7 +1451,8 @@ fn written_paths(v: &Value, place: ParamsPlace, path_param: bool, out: &mut Vec<
 }
 
 /// The entries under `reply`'s `result`, at any depth (a `command.batch` step's result too), that a
-/// `path` key or a `files` list holds and that are one of `given`: each entry's JSON pointer and text.
+/// `path` or `errorLogPath` key or a `files` list holds and that are one of `given`, or a relative one made absolute:
+/// each entry's JSON pointer and the path as given.
 fn kept_written_paths(reply: &Value, given: &[String]) -> Vec<(String, String)> {
     let mut kept = Vec::new();
     if !given.is_empty() {
@@ -1460,9 +1461,17 @@ fn kept_written_paths(reply: &Value, given: &[String]) -> Vec<(String, String)> 
     kept
 }
 
+/// Whether `text` is `given`, a path a request holds, as it is or made absolute.
+fn names_given(text: &str, given: &str) -> bool {
+    text == given || std::path::absolute(given).is_ok_and(|path| path.to_string_lossy() == text)
+}
+
 /// [`kept_written_paths`] for `v`, found at the JSON pointer `at`.
 fn kept_under(v: &Value, at: &str, given: &[String], out: &mut Vec<(String, String)>) {
-    let is_given = |v: &Value| v.as_str().filter(|s| given.iter().any(|g| g == s)).map(str::to_string);
+    let is_given = |v: &Value| {
+        let s = v.as_str()?;
+        given.iter().find(|g| *g == s).or_else(|| given.iter().find(|g| names_given(s, g))).cloned()
+    };
     match v {
         Value::Array(items) => {
             for (i, item) in items.iter().enumerate() {
@@ -1473,7 +1482,7 @@ fn kept_under(v: &Value, at: &str, given: &[String], out: &mut Vec<(String, Stri
             for (key, item) in fields {
                 let here = format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
                 match (key.as_str(), is_given(item), item.as_array()) {
-                    ("path", Some(path), _) => out.push((here, path)),
+                    ("path" | "errorLogPath", Some(path), _) => out.push((here, path)),
                     ("files", _, Some(rows)) => {
                         for (i, row) in rows.iter().enumerate() {
                             match is_given(row) {
@@ -1490,10 +1499,12 @@ fn kept_under(v: &Value, at: &str, given: &[String], out: &mut Vec<(String, Stri
     }
 }
 
-/// Writes back in `reply` the entries [`kept_written_paths`] took from it.
+/// Writes back in `reply` the entries [`kept_written_paths`] took from it that hiding changed.
 fn restore_written_paths(reply: &mut Value, kept: Vec<(String, String)>) {
     for (at, path) in kept {
-        if let Some(slot) = reply.pointer_mut(&at) {
+        if let Some(slot) = reply.pointer_mut(&at)
+            && !slot.as_str().is_some_and(|text| names_given(text, &path))
+        {
             *slot = json!(path);
         }
     }
@@ -1629,10 +1640,7 @@ fn dispatch(app: &mut VectorcraftApp, ctx: &egui::Context, method: &str, p: &Val
         "ui.menu.list" => ok(serde_json::to_value(crate::menus::menu_entries(app)).unwrap_or_default()),
         "ui.contextMenu.list" => ok(serde_json::to_value(crate::menus::context_entries(app)).unwrap_or_default()),
         "ui.tool.select" => wrap(app.run("tool.select", json!({"tool": s("tool").unwrap_or("")}))),
-        "ui.tool.list" => {
-            let groups: Vec<_> = vectorcraft_tools::TOOL_GROUPS.iter().chain(vectorcraft_tools::addons::GROUPS).copied().collect();
-            ok(serde_json::to_value(groups).unwrap_or_default())
-        }
+        "ui.tool.list" => ok(serde_json::to_value(vectorcraft_tools::catalog::groups()).unwrap_or_default()),
         "ui.pointer" => pointer_events(app, ctx, p),
         "ui.text" => synthetic_input(app, ctx, "ui.type", p),
         "ui.drag" => match queue_drag(app, ctx, &input_params(method, p)) {

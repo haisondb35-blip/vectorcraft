@@ -145,7 +145,7 @@ fn insert_aki_is_saved_only_when_set() {
     let mut d = crate::Document::new(100.0, 100.0);
     let attrs = serde_json::json!({"akiLeft": 5000, "akiRight": -1});
     d.char_styles.push(TextStyleDef { name: "Spaced".into(), attrs: attrs.as_object().cloned().unwrap_or_default() });
-    d.keep_type_values_in_range();
+    d.keep_values_in_range();
     assert_eq!((d.char_styles[0].attrs["akiLeft"].as_f64(), d.char_styles[0].attrs["akiRight"].as_f64()), (Some(MAX_AKI), Some(0.0)));
 }
 
@@ -180,7 +180,7 @@ fn diacritic_positions_are_saved_only_when_set() {
     let mut d = crate::Document::new(100.0, 100.0);
     let attrs = serde_json::json!({"diacriticHorizontal": 5000, "diacriticVertical": -5000});
     d.char_styles.push(TextStyleDef { name: "Moved".into(), attrs: attrs.as_object().cloned().unwrap_or_default() });
-    d.keep_type_values_in_range();
+    d.keep_values_in_range();
     let kept = |key: &str| d.char_styles[0].attrs[key].as_f64();
     assert_eq!((kept("diacriticHorizontal"), kept("diacriticVertical")), (Some(MAX_DIACRITIC_POSITION), Some(-MAX_DIACRITIC_POSITION)));
 }
@@ -209,7 +209,7 @@ fn tsume_is_saved_only_when_set_and_kept_in_range() {
         let attrs = serde_json::json!({ "tsume": tsume });
         d.char_styles.push(TextStyleDef { name: format!("Tight {tsume}"), attrs: attrs.as_object().cloned().unwrap_or_default() });
     }
-    d.keep_type_values_in_range();
+    d.keep_values_in_range();
     assert_eq!((d.char_styles[0].attrs["tsume"].as_f64(), d.char_styles[1].attrs["tsume"].as_f64()), (Some(MAX_TSUME), Some(0.0)));
 }
 
@@ -234,7 +234,7 @@ fn warichu_break_chars_are_saved_only_when_set_and_kept_in_range() {
     let mut d = crate::Document::new(100.0, 100.0);
     let attrs = serde_json::json!({"warichuCharsBefore": 2.6, "warichuCharsAfter": 99, "warichuLines": 0});
     d.char_styles.push(TextStyleDef { name: "Breaks".into(), attrs: attrs.as_object().cloned().unwrap_or_default() });
-    d.keep_type_values_in_range();
+    d.keep_values_in_range();
     let kept = |key: &str| d.char_styles[0].attrs[key].as_u64();
     assert_eq!((kept("warichuCharsBefore"), kept("warichuCharsAfter"), kept("warichuLines")), (Some(3), Some(10), Some(1)));
 }
@@ -749,6 +749,67 @@ fn area_type() -> TextObject {
     t
 }
 
+/// Text wraps around a clip group by the objects in its clipping path that clip, not by a symbol
+/// instance, a guide or a hidden member there.
+#[test]
+fn a_clip_group_wraps_by_what_clips_in_its_clipping_path() {
+    use crate::{Appearance, Node, NodeId, NodeKind};
+    use std::sync::Arc;
+
+    let square = |id: u64, x: f64| Node::path(NodeId(id), craft_geom::shapes::rectangle(Rect::new(x, 0.0, x + 10.0, 10.0)), Appearance::default());
+    let shape = Arc::new(square(1, 0.0));
+    let instance = Node::new(NodeId(2), NodeKind::SymbolInstance { symbol: "Dot".into(), xf: Affine::translate((200.0, 0.0)) });
+    let mut guide = square(3, 200.0);
+    if let NodeKind::Path { guide, .. } = &mut guide.kind {
+        *guide = true;
+    }
+    let mut hidden = square(4, 200.0);
+    hidden.visible = false;
+    for other in [instance, guide, hidden] {
+        let mask = Arc::new(Node::group(NodeId(5), vec![shape.clone(), Arc::new(other)]));
+        let clip = Node::new(NodeId(6), NodeKind::Group { children: vec![mask, Arc::new(square(7, 0.0))], clip: true });
+        assert_eq!(wrap_outline(&clip).subpaths, shape.path_data().unwrap().subpaths);
+    }
+}
+
+/// Each object that clips in a clip group's clipping path is a member of the wrap shape of its own,
+/// so where two overlap no hole is left for text. The clip group can be nested in a group or be the
+/// clipping path of another clip group.
+#[test]
+fn overlapping_objects_in_a_clip_groups_clipping_path_wrap_as_members() {
+    use crate::{Appearance, Document, LayerColor, Node, NodeId, NodeKind};
+    use std::sync::Arc;
+
+    let square = |id: u64, x: f64| {
+        let path = craft_geom::shapes::rectangle(Rect::new(x, 40.0, x + 20.0, 60.0));
+        Arc::new(Node::path(NodeId(id), path, Appearance::default()))
+    };
+    let mask = |group: bool| {
+        let children = vec![square(101, 60.0), square(102, 70.0)];
+        let mut mask = if group { Node::group(NodeId(103), vec![]) } else { Node::layer(NodeId(103), "Mask", LayerColor::Preset(0)) };
+        *mask.children_mut().unwrap() = children;
+        Arc::new(mask)
+    };
+    let clip = |id: u64, path: Arc<Node>| Node::new(NodeId(id), NodeKind::Group { children: vec![path, square(id + 1, 60.0)], clip: true });
+    let nested = clip(106, Arc::new(clip(104, mask(true))));
+    let grouped = Node::group(NodeId(106), vec![Arc::new(clip(104, mask(true)))]);
+    for (case, mut source) in [("group", clip(104, mask(true))), ("layer", clip(104, mask(false))), ("nested", nested), ("grouped", grouped)] {
+        let members: Vec<_> = wrap_members(&source).into_iter().map(|m| m.subpaths).collect();
+        assert_eq!(members, [60.0, 70.0].map(|x| craft_geom::shapes::rectangle(Rect::new(x, 40.0, x + 20.0, 60.0)).subpaths), "{case}");
+        source.extras_mut().wrap = Some(TextWrap::default());
+        let mut d = Document::new(300.0, 300.0);
+        let layer = d.default_layer();
+        let frame = d.alloc_id();
+        d.insert(layer, usize::MAX, Node::new(frame, NodeKind::Text(Box::new(area_type())))).unwrap();
+        d.insert(layer, usize::MAX, source).unwrap();
+        assert_eq!(resolve_wrap(None, &mut d), vec![frame], "{case}");
+        let NodeKind::Text(t) = &d.node(frame).unwrap().kind else { panic!("the frame is area type") };
+        assert_eq!((t.wrap[0].path.subpaths.len(), t.wrap[0].member_ends.as_slice()), (2, [1].as_slice()), "{case}");
+        // Eight anchors, two subpaths, two possible member boundaries and the shape.
+        assert_eq!(wrap_copy_units(&d), 13, "{case}");
+    }
+}
+
 #[test]
 fn repainting_a_wrap_path_keeps_cached_shapes_at_the_work_limit() {
     use crate::{Appearance, Document, Node, NodeKind};
@@ -1225,16 +1286,26 @@ fn fragment_scaling_keeps_character_paints_and_strokes_as_drawn() {
         }
     }
 
-    // Copying scaled type preserves the distinct endpoints of a short gradient.
-    for x in [1000.0, 500000.0] {
+    // Copying scaled type preserves the length of a short gradient, however far from the origin.
+    for (x, length) in [(1000.0, 2e-7), (500000.0, 2e-7), (500000.0, 1.1e-9)] {
+        let (from, to) = (Point::new(x, 0.0), Point::new(x + length, 0.0));
         let mut short = gradient(GradientKind::Linear);
-        short.geom = Some(GradientGeom { start: Point::new(x, 0.0), end: Point::new(x + 2e-7, 0.0), aspect: 1.0, focal: None });
+        short.geom = Some(GradientGeom { start: from, end: to, aspect: 1.0, focal: None });
+        let mut short_points = gradient(GradientKind::Freeform);
+        // The third point is far from the two that are close together.
+        let ends = [(from, Color::BLACK), (to, Color::WHITE), (Point::new(x + 1.0, 4.0), Color::BLACK)];
+        short_points.freeform = Some(Freeform { points: ends.map(|(at, color)| FreeformPoint::new(at, color)).to_vec(), ..Default::default() });
+        let [short, short_points] = [short, short_points].map(|g| Paint::Gradient(Box::new(g)));
         let mut t = TextObject::point(Point::ZERO, "", CharStyle::default());
         t.xf = Affine::scale(2.0);
-        let shown = t.fragment_to_document(TypeFragment { runs: vec![run(&Paint::Gradient(Box::new(short)), &pattern)], ..Default::default() });
-        let Paint::Gradient(g) = &shown.runs[0].style.fill else { panic!("expected a gradient") };
-        let geom = g.geom.as_ref().unwrap();
-        assert_ne!(geom.start, geom.end, "at {x}");
+        let shown = t.fragment_to_document(TypeFragment { runs: vec![run(&short, &short_points)], ..Default::default() });
+        let style = &shown.runs[0].style;
+        let (Paint::Gradient(linear), Paint::Gradient(freeform)) = (&style.fill, &style.stroke) else { panic!("expected gradients") };
+        let (geom, points) = (linear.geom.as_ref().unwrap(), &freeform.freeform.as_ref().unwrap().points);
+        // The coordinates near 1,000,000 are about 1.2e-10 apart.
+        for (what, drawn) in [("linear", geom.start.distance(geom.end)), ("freeform", points[0].at.distance(points[1].at))] {
+            assert!((drawn - 2.0 * from.distance(to)).abs() < 5e-10, "{what} gradient {length} long at {x} is drawn {drawn} long");
+        }
     }
 
     // Pasted back into the type it was copied from, the type has equal attributes: values that have
@@ -1354,6 +1425,21 @@ fn fragment_append_ignores_invalid_ruby_ranges() {
     first.append(next);
     assert_eq!(first.text(), "漢字");
     assert_eq!(first.ruby, [first_reading, RubySpan { start: "漢".len(), end: "漢字".len(), ..next_reading }]);
+}
+
+/// A shear keeps the lengths of character strokes exactly, so type with and without one shows the
+/// same weight.
+#[test]
+fn a_shear_does_not_scale_character_strokes() {
+    let mut t = TextObject::point(Point::ZERO, "a", CharStyle::default());
+    for degrees in 0..=60 {
+        t.xf = Affine::new([1.0, 0.0, f64::from(degrees).to_radians().tan(), 1.0, 0.0, 0.0]);
+        assert_eq!(t.stroke_scale(), Some(1.0), "{degrees} degrees");
+    }
+    t.xf = Affine::scale_non_uniform(3.0, 1.0);
+    assert_eq!(t.stroke_scale(), Some(3f64.sqrt()));
+    t.xf = Affine::scale(0.0);
+    assert_eq!(t.stroke_scale(), None);
 }
 
 /// Nested lists scale their effective indent and keep identity and same-object conversions.

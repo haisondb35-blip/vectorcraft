@@ -11,6 +11,7 @@ pub use assets::{collects_art, export_file_names as asset_export_file_names};
 mod attributes;
 pub mod bevels;
 pub mod bookmarks;
+pub mod bristle_strokes;
 pub mod brushlib;
 mod brushsym;
 mod buildcmds;
@@ -69,6 +70,7 @@ pub(crate) mod menucmds;
 pub mod mojikumi_sets;
 pub(crate) mod newart;
 pub mod newdoc;
+pub(crate) mod newtype;
 mod object;
 pub(crate) mod objects_on_path;
 pub(crate) mod oncanvas;
@@ -82,6 +84,7 @@ mod paint;
 mod panelcmds;
 pub(crate) use panelcmds::{FONT_REFLOW_SELECTION_WARNING, font_reflow_selection, restore_font_reflow_selection, story_frames_in};
 pub mod params;
+pub mod patch;
 mod path;
 pub use path::can_join_selection;
 pub(crate) use path::forget_lost_points;
@@ -93,7 +96,9 @@ pub mod perspgrid;
 pub mod place;
 pub mod plugin;
 pub(crate) mod plugin_call;
+pub mod plugin_files;
 pub mod plugin_generated;
+mod plugin_tooledit;
 mod preflight;
 pub mod prefscmds;
 pub mod print;
@@ -114,7 +119,7 @@ mod stroke;
 mod style;
 pub use style::styled_node;
 pub mod stylelib;
-mod svg_source;
+pub(crate) mod svg_source;
 mod svgfilter;
 pub use svgfilter::MAX_IMPORT_BYTES as MAX_SVG_FILTER_IMPORT_BYTES;
 pub mod materials;
@@ -377,6 +382,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         let mut v = Vec::new();
         v.extend(edit::specs());
         v.extend(bookmarks::specs());
+        v.extend(patch::specs());
         v.extend(clipboard::specs());
         v.extend(recolor::specs());
         v.extend(fileio::specs());
@@ -411,6 +417,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(typecmd::specs());
         v.extend(retype::specs());
         v.extend(retype::fonts::specs());
+        v.extend(retype::similar::specs());
         v.extend(menucmds::specs());
         v.extend(live::specs());
         v.extend(colorcmds::specs());
@@ -418,6 +425,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(connector::specs());
         v.extend(typemenu::specs());
         v.extend(textedit::specs());
+        v.extend(newtype::specs());
         v.extend(inline::specs());
         v.extend(textstyles::specs());
         v.extend(fonts::specs());
@@ -495,6 +503,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(printtiling::specs());
         v.extend(plugin::specs());
         v.extend(plugin_generated::specs());
+        v.extend(plugin_tooledit::specs());
         v.extend(scripts::specs());
         v.extend(cut::specs());
         v.extend(cutjob::specs());
@@ -1037,7 +1046,7 @@ pub use docmenu::guide_indexes;
 pub(crate) use edit::{Unrecorded, artboard_tool_picks, has_remaining_clip_art, outermost, put_unrecorded, settle_interaction, typing_in_progress};
 /// The Layers panel refuses the drops `layer.move` refuses: into a locked layer or group.
 pub use layer::{can_toggle_layer_clip, locked_within};
-pub(crate) use object::{bounds_rewrite, transform_with_snap_warning};
+pub(crate) use object::{bounds_rewrite, can_resize_repeater_extent, repeater_extent_option, transform_with_snap_warning};
 pub(crate) use object::{keep_aligned_in, refresh_pixel_aligned, refresh_positional_masks};
 #[cfg(test)]
 pub(crate) use object::{lengths_measured, transform_character_tiles};
@@ -1137,6 +1146,9 @@ pub use buildcmds::{TraceRun, Traced, image_trace_target};
 
 /// Retype's search of the installed fonts, made off the UI thread.
 pub use retype::{RetypeFound, RetypeRun, RetypeSearch};
+
+/// Retype's search for similar fonts to download, made off the UI thread.
+pub use retype::{SimilarFont, SimilarResult, SimilarSearch};
 
 /// The saved Image Trace presets' revision and latest changes ([`crate::Session`] keeps them).
 pub(crate) use buildcmds::TracePresetChanges;

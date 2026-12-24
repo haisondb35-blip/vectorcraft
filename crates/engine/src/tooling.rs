@@ -8,7 +8,7 @@ use vectorcraft_tools::distort::perspective::widget::{WidgetOptions, WidgetPlace
 use vectorcraft_tools::draw2::FEEDBACK;
 use vectorcraft_tools::meshedit::MeshPointSelection;
 use vectorcraft_tools::shape::MAX_CORNER_RADIUS;
-use vectorcraft_tools::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, settings};
+use vectorcraft_tools::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, plugin_tool, settings};
 
 use crate::interaction::MeshPickSnapshot;
 use crate::session::TextAffinity;
@@ -797,6 +797,7 @@ impl Session {
                 restored
             }
         });
+        let new_type_attrs = crate::cmd::newtype::in_setup(st, &st.new_type_attrs);
         let cx = ToolContext {
             doc,
             ruler_origin: doc.ruler_origin_for(view.artboard),
@@ -818,6 +819,7 @@ impl Session {
             } else {
                 None
             },
+            snap_to_slices: self.prefs.snap_to_slices && !self.menu.slices_hidden,
             guides: view.guides && !self.menu.guides_locked,
             guides_visible: view.guides,
             hide_templates: view.hide_templates,
@@ -881,11 +883,13 @@ impl Session {
             highlight_nearest_scissors_cut: self.prefs.highlight_nearest_scissors_cut,
             snap_tolerance: self.prefs.snap_to_point_tolerance,
             handles_multiple: self.prefs.show_handles_multiple_anchors,
+            cmd_drag_scales_handles: self.prefs.cmd_drag_scales_handles,
             corner_widget_max_angle: self.prefs.hide_corner_widget_above,
             move_locked_with_artboard: self.prefs.move_locked_with_artboard,
             pen_rubber_band: self.prefs.pen_rubber_band,
             curvature_rubber_band: self.prefs.curvature_rubber_band,
             placeholder_text: self.prefs.placeholder_text,
+            new_type_attrs: Some(&*new_type_attrs).filter(|attrs| !attrs.is_empty()),
             typed_lists: self.prefs.typed_lists,
             smart_guide_color: rgb(&self.prefs.smart_guide_color, vectorcraft_tools::guides::MAGENTA),
             alignment_guides: self.prefs.alignment_guides,
@@ -900,6 +904,8 @@ impl Session {
             rotation_angle_ticks: self.prefs.rotation_angle_ticks,
             rotation_level_guides: self.prefs.rotation_level_guides,
             snap_to_last_location: self.prefs.snap_to_last_location,
+            snap_moved_nearest: self.prefs.snap_moved_nearest,
+            snap_moved_tangent: self.prefs.snap_moved_tangent,
             snap_scope: vectorcraft_tools::guides::SnapScope {
                 // Pattern, opacity mask and symbol editing draw on a layer of their own, which may
                 // lie off every artboard: the artboard limit leaves them alone.
@@ -1233,6 +1239,26 @@ impl Session {
         self.press_point = None;
         if let Err(e) = self.drop_tool_press(self.last_view) {
             log::warn!("dropping the gesture after a history step: {e}");
+        }
+    }
+
+    /// Is a gesture with a plug-in's tool in progress, seen from outside the tool's own actions and
+    /// previews? What it draws is kept only by its release.
+    pub(crate) fn plugin_tool_gesture(&self) -> bool {
+        !self.in_tool_actions && !self.previewing && self.tool.busy() && vectorcraft_tools::plugin_tool::plugin_id(self.tool.id()).is_some()
+    }
+
+    /// Has the history moved, or another document become active, since the last event of the
+    /// [`Self::plugin_tool_gesture`] in progress? The gesture then ends with nothing.
+    pub(crate) fn plugin_tool_gesture_outdated(&self) -> bool {
+        self.plugin_tool_gesture() && self.tool_step.is_some_and(|seen| Some(seen) != self.history_step())
+    }
+
+    /// Take back the [`Self::plugin_tool_gesture`] in progress and its preview; the rest of the drag
+    /// and its release do nothing.
+    pub(crate) fn drop_plugin_tool_gesture(&mut self) {
+        if let Err(e) = self.drop_tool_press(self.last_view) {
+            log::warn!("dropping the gesture of a plug-in's tool: {e}");
         }
     }
 
@@ -2793,6 +2819,7 @@ impl Session {
                                 log::warn!("preview {cmd}: {e}");
                                 failure = Some(e);
                                 self.cancel_interaction()?;
+                                self.tell_plugin_tool_refused(&cmd);
                                 continue;
                             }
                         }
@@ -2940,7 +2967,8 @@ impl Session {
     }
 
     /// Applies the tool's preview of `cmd` with `p`. Its warning goes to `ui` once; a failed preview
-    /// is logged and returned to the caller while the interaction stays open.
+    /// is logged and returned to the caller while the interaction stays open, except a plug-in tool's,
+    /// which ends its gesture.
     fn run_preview(&mut self, cmd: &str, p: &Value, ui: &mut Vec<UiRequest>) -> Result<()> {
         self.clear_deferred_overlay_cache();
         match self.preview(cmd, p) {
@@ -2954,8 +2982,23 @@ impl Session {
             }
             Err(e) => {
                 log::warn!("preview {cmd}: {e}");
+                // The gesture of a plug-in's tool ends when what the plug-in returned can't be applied.
+                if cmd == plugin_tool::COMMAND {
+                    if let Err(e) = self.cancel_interaction() {
+                        log::warn!("cancel {cmd}: {e}");
+                    }
+                    self.tell_plugin_tool_refused(cmd);
+                }
                 Err(e)
             }
+        }
+    }
+
+    /// When `cmd`, which failed, applies what a plug-in's tool returned, tells the tool, which drops
+    /// its gesture ([`plugin_tool::REFUSED`]). The caller shows why it failed.
+    fn tell_plugin_tool_refused(&mut self, cmd: &str) {
+        if cmd == plugin_tool::COMMAND {
+            self.with_tool_cx(self.last_view, |t, cx| t.notify(cx, plugin_tool::REFUSED));
         }
     }
 
@@ -3013,6 +3056,7 @@ impl Session {
                 it.text_place,
                 it.text_place_on_baseline.clone(),
                 it.repeater_last.clone(),
+                it.preview_run,
             );
             (st.doc.clone(), st.selection.clone(), st.isolation, st.revision, self.pending_paint.clone(), interaction_fields)
         };
@@ -3048,6 +3092,7 @@ impl Session {
                 it.text_place = interaction_fields.8;
                 it.text_place_on_baseline = interaction_fields.9;
                 it.repeater_last = interaction_fields.10;
+                it.preview_run = interaction_fields.11;
             }
             let uid = st.uid;
             self.restore_interaction_mesh_picks(uid);

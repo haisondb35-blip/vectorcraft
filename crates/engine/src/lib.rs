@@ -123,6 +123,9 @@ pub struct Session {
     /// Whether a `view.capsLock` call has set [`Session::caps_lock`]. The desktop app keeps a state set before its
     /// first reading of the host's Caps Lock, and takes the host's state at that reading when none was set.
     pub caps_lock_set: bool,
+    /// Whether the window that shows this session can invert the colors under selected text
+    /// ([`Prefs::invert_text_selection`]), as the UI reports it; false without a window.
+    pub can_invert_text_selection: bool,
     pub artboard_deletion_guard: Option<ArtboardDeletionGuard>,
     /// Fill/stroke for new art (the toolbar proxy).
     pub paint: PaintDefaults,
@@ -361,6 +364,13 @@ pub struct Session {
     /// A filter's output that a run made in the background handed in for `plugin.run` to apply
     /// ([`cmd::plugin::FilterRun::hand_in`]); the next `plugin.run` takes it.
     plugin_output: Option<cmd::plugin::HandedIn>,
+    /// The files a person picked for the plug-in run that starts next
+    /// ([`Session::hand_plugin_files`]); that run spends them, whatever it does.
+    plugin_files: Option<cmd::plugin_files::Handed>,
+    /// Folders of the app's own data, whose files no plug-in is given
+    /// ([`Session::keep_from_plugins`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    own_dirs: Vec<std::path::PathBuf>,
     /// What each panel plug-in keeps between its events, by plug-in id (`plugin.panelEvent`): the
     /// `state` it last returned, handed back with its next event, with the plug-in's
     /// [`vectorcraft_plugins::registry::removed_at`] when it was given the state it answered: a
@@ -731,7 +741,9 @@ pub use history::{
 };
 pub(crate) use interaction::{HeldInteraction, PreviewCopies};
 pub use interaction::{Interaction, LastTransform, UndoGroup, UndoScope};
-pub use prefs::{ConfinedFolder, DrawMode, KEY_HOLD_DELAY, KEY_HOLD_DELAY_RANGE, PluginBudget, Prefs, ScriptPreference};
+pub use prefs::{
+    CONVERT_TO_ARTBOARDS_OFFSET_RANGE, ConfinedFolder, DrawMode, KEY_HOLD_DELAY, KEY_HOLD_DELAY_RANGE, PluginBudget, Prefs, ScriptPreference,
+};
 pub use sanity::TOO_DEEP;
 pub(crate) use sanity::{deselect_hidden, is_guide_path};
 pub(crate) use vectorcraft_doc::canvas::coord_limit;
