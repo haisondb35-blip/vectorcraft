@@ -232,6 +232,15 @@ pub(crate) fn caller_notes_recent(name: &str) -> bool {
 /// before writing over it), else the first note, and keeps the notes in that order for its hover.
 /// A line about the document's linked files comes before the notes ([`show_opened`]).
 pub(crate) fn opened(app: &mut VectorcraftApp, r: &Value) {
+    report_opened(app, r);
+    // Last: a closed document read again moves from the tab `r` names to its old place.
+    if let Some(index) = r["index"].as_u64().and_then(|i| usize::try_from(i).ok()) {
+        crate::closed_docs::opened(app, index);
+    }
+}
+
+/// [`opened`] without the closed documents: one made from a template's file is not the template read again.
+pub(crate) fn report_opened(app: &mut VectorcraftApp, r: &Value) {
     follow_opened(app, r);
     let notes = open_notes(app, r);
     crate::dialogs::missing_links::after_open(app, r, notes);
@@ -516,11 +525,11 @@ fn permission_words(name: &str, commands: &[String], context: bool) -> String {
 /// Installs the plug-in module that `module` names (`plugin.install`'s `path`, or `dataBase64`
 /// with `name`) → `plugin.install`'s result. A plug-in that lists permissions no person has granted
 /// it yet asks first, showing its name, id, version, file hash and what each permission lets it
-/// do, so does a filter that asks for a heavy budget, showing its id and file hash, and so does a
-/// module that would take the place of another one with its id and get its settings and cache
-/// (`replace`). When the name shown is a translation, the id lines also give the manifest's own
-/// name. OK installs it if the module still has the hash the prompt showed, Cancel installs
-/// nothing → `{pending}` while it asks. The `grant` and `allowHeavy` of a request are ignored: only the dialog's OK approves.
+/// do, so does a filter or an exporter that asks for a heavy budget, showing its id and file hash,
+/// and so does a module that would take the place of another one with its id and get its settings
+/// and cache (`replace`). When the name shown is a translation, the id lines also give the
+/// manifest's own name. OK installs it if the module still has the hash the prompt showed, Cancel
+/// installs nothing → `{pending}` while it asks. The `grant` and `allowHeavy` of a request are ignored: only the dialog's OK approves.
 /// Every question opens the approval dialog ([`dialogs::plugin::ask_install`]). When automation
 /// asked ([`VectorcraftApp::automation_asked`]), the question has no OK that installs, its
 /// `replace: true` doesn't skip asking about replacing, and the answer while it asks adds
@@ -617,17 +626,23 @@ pub(crate) fn install_module_as(app: &mut VectorcraftApp, module: Value, automat
         install["grant"] = Value::Array(asked.clone());
     }
     if heavy {
-        // A heavy filter that asks nothing else shows its id and file hash first.
+        // A heavy plug-in that asks nothing else shows its id and file hash first.
         if !needs_grant && !asks_replace {
             paragraphs.push(identity.clone());
         }
-        let (minutes, times) = vectorcraft_plugins::heavy_terms();
-        paragraphs.push(crate::i18n::fmt(
+        let exporter = info["kind"] == "exporter";
+        let kind = if exporter { vectorcraft_plugins::Kind::Exporter } else { vectorcraft_plugins::Kind::Filter };
+        let (minutes, times) = vectorcraft_plugins::heavy_terms(kind);
+        let terms = if exporter {
+            tl!(
+                "Each export may take up to {minutes} minutes and do up to {times} times the work other exports may. With Background Export on (on the desktop) you can cancel it while it exports, otherwise the window waits until it finishes."
+            )
+        } else {
             tl!(
                 "Each run may take up to {minutes} minutes and do {times} times the work other plug-ins may. It runs in the background, and you can cancel it."
-            ),
-            &[("minutes", &minutes.to_string()), ("times", &times.to_string())],
-        ));
+            )
+        };
+        paragraphs.push(crate::i18n::fmt(terms, &[("minutes", &minutes.to_string()), ("times", &times.to_string())]));
         install["allowHeavy"] = json!(true);
     }
     if asks_replace {
@@ -978,7 +993,7 @@ fn try_activate_open_document(app: &mut VectorcraftApp, path: &str, canonical: O
 
 /// The tab of the document opened from the file `path` (`canonical`: its resolved form, made once
 /// by the caller); of several, the active one if it is among them.
-fn document_index_for_path(app: &VectorcraftApp, path: &str, canonical: Option<&Path>) -> Option<usize> {
+pub(crate) fn document_index_for_path(app: &VectorcraftApp, path: &str, canonical: Option<&Path>) -> Option<usize> {
     app.session.index_of_file(|open| same_file(Path::new(open), Path::new(path), canonical))
 }
 
@@ -1045,6 +1060,11 @@ pub fn open_path_with(app: &mut VectorcraftApp, path: &str, params: &Value) -> R
 /// first) is decoded off the UI thread ([`crate::opening::start`]).
 pub(crate) fn open_file(app: &mut VectorcraftApp, path: &str, background: bool) -> Result<Value, String> {
     open_file_with(app, path, background, &Value::Null)
+}
+
+/// Whether the file at `path` is being read to open ([`being_read`]).
+pub(crate) fn being_opened(app: &VectorcraftApp, path: &str) -> bool {
+    being_read(app, path, std::fs::canonicalize(path).ok().as_deref())
 }
 
 /// [`open_file`], a document opening with `document.open`'s params `p`.
@@ -1309,7 +1329,7 @@ fn new_from_path(app: &mut VectorcraftApp, path: &str, background: bool) -> Resu
 
 fn open_template(app: &mut VectorcraftApp, name: &str, bytes: &[u8], path: Option<&str>) -> Result<Value, String> {
     let r = fileio::open_template(&mut app.session, name, bytes, path).map_err(|e| e.to_string())?;
-    opened(app, &r);
+    report_opened(app, &r);
     Ok(r)
 }
 

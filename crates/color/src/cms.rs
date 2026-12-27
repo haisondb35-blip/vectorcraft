@@ -868,6 +868,12 @@ impl Cms {
         }
     }
 
+    /// Whether [`Self::cmyk_to_srgb`] gives the same colors here as in `other`, the paper color left
+    /// out: the CMYK space and, where that space uses it, the black-point compensation are the same.
+    pub fn shows_inks_as(&self, other: &Self) -> bool {
+        self.same_source_profile(other, ProfileKind::Cmyk) && (self.settings.bpc == other.settings.bpc || matches!(self.cmyk, CmykSpace::Device))
+    }
+
     /// Use retained source profiles with this context's current conversion options.
     pub fn with_source_profiles(&self, source: &Self) -> Self {
         let mut context = self.clone();
@@ -1344,6 +1350,23 @@ impl Cms {
                 (Color::Cmyk { c, m, y, k }, false)
             }
             Color::Gray { .. } | Color::Lab { .. } => (*c, false),
+        }
+    }
+
+    /// Whether the context's CMYK space has these ICC profile bytes.
+    pub fn has_cmyk_icc(&self, bytes: &[u8]) -> bool {
+        match &self.cmyk {
+            CmykSpace::Icc(profile) => profile.has_bytes(bytes),
+            _ => icc_bytes(&self.settings.cmyk).is_ok_and(|own| &*own == bytes),
+        }
+    }
+
+    /// Express a colour from this context in another CMYK space.
+    pub fn inks_in(&self, dest: &Cms, color: &Color, intent: Intent) -> [f32; 4] {
+        match color {
+            Color::Cmyk { .. } => dest.to_cmyk(&self.convert_into(dest, color, intent), intent),
+            Color::Rgb { .. } => dest.srgb_to_cmyk(self.display_rgb(color), intent),
+            _ => dest.to_cmyk(color, intent),
         }
     }
 
@@ -1934,6 +1957,12 @@ pub fn active() -> Arc<Cms> {
     }
     installed::refresh_document_if_due();
     installed()
+}
+
+/// The settings [`with_active`] has in effect on this thread, to carry to another thread that does
+/// part of the work; `None` outside it.
+pub fn scoped() -> Option<Arc<Cms>> {
+    SCOPED.with(|s| s.borrow().clone())
 }
 
 /// The active settings of the process, as [`use_document_profiles`] or [`set_active`] last put them

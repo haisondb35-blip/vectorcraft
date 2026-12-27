@@ -99,6 +99,9 @@ fn anchors_are_picked_before_the_segments_through_them() {
     assert_ne!(press(&c, 105.0, 100.5), corner, "past the default reach (4.5 px)");
     let large = ToolContext { anchor_size: 7, ..cx(&d, &s, &p) };
     assert_eq!(press(&large, 106.0, 100.5), corner, "Size 7 draws them 9 px wide");
+    let small = ToolContext { anchor_size: 1, selection_tolerance: 2.0, ..cx(&d, &s, &p) };
+    assert_eq!(press(&small, 102.8, 100.0), corner, "Size 1 draws them 2 px wide (reach 3.0 px)");
+    assert_ne!(press(&small, 103.2, 100.0), corner, "past Size 1 reach (3.0 px)");
     let loose = ToolContext { selection_tolerance: 8.0, ..cx(&d, &s, &p) };
     assert_eq!(press(&loose, 107.5, 100.5), corner);
     // On screen: at 200% the reach is half as far in the document.
@@ -2871,6 +2874,22 @@ fn turned_bar() -> (vectorcraft_doc::Document, NodeId, Affine) {
     let path = polyline(&[(70.0, 90.0), (130.0, 90.0), (130.0, 110.0), (70.0, 110.0)], true);
     let m = add_turned_blend_key(&mut d, Node::path(id, path, vectorcraft_doc::Appearance::default_art()));
     (d, id, m)
+}
+
+/// With a blend and anchors of its turned key selected, Snap to Grid goes by the box round both where
+/// they are drawn, (-210, -110)–(110, 130), and not by the anchors' stored place, 20 pt to the right.
+#[test]
+fn a_blend_moved_with_anchors_of_its_turned_key_snaps_by_the_drawn_box() {
+    let (mut d, bar, _) = turned_bar();
+    d.grid = vectorcraft_doc::GridPrefs { spacing: 70.0, subdivisions: 1 };
+    let mut s = anchors_of(bar, &[(0, 1), (0, 2)]);
+    s.objects.insert(0, d.parent_of(bar).unwrap());
+    let p = paint();
+    let c = ToolContext { snap_to_grid: true, smart_guides: false, snap_to_point: false, ..cx(&d, &s, &p) };
+    let snap = PointSnap::moving(&c, || Targets::for_move(&c, &s.objects));
+    // The left side goes back to the gridline it is on, and the bottom goes on to y = 140.
+    let (moved, _) = partial_grid(&c).snap_grid_only(&c, &snap, Point::new(100.0, 130.0), Vec2::new(8.0, 0.0), false);
+    assert!((moved - Vec2::new(0.0, 10.0)).hypot() < 1e-6, "{moved:?}");
 }
 
 /// The offset on the canvas (`drawn`) a drag's last preview sends.

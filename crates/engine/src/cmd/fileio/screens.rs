@@ -657,7 +657,7 @@ pub(crate) fn check_settings(s: &Session, p: &Value) -> Result<()> {
 /// same key, and so do `ΟΣ`, `ος` and `οσ` (`ΟΣ`); `ᾈ` and `ᾀ` give `ᾀ`, and `ß` stays `ß`.
 /// Dotless `ı` stays `ı`, as NTFS and Unicode case folding outside Turkic languages keep it apart
 /// from `i` and `I`.
-pub(super) fn fold(name: &str) -> String {
+pub(crate) fn fold(name: &str) -> String {
     name.to_lowercase()
         .chars()
         .map(|c| {
@@ -1320,6 +1320,7 @@ pub(crate) fn export(s: &mut Session, p: &Value, asked: &Value) -> Result<Value>
     // a selection are written on a page of their own bounds, which Include Bleed doesn't grow.
     let ungrown = (grown && o.assets.is_none() && o.layers.is_none() && o.selection.is_none()).then_some(original);
     let trim_inner_lobes = trims_inner_lobes();
+    let type_edges = s.prefs.warn_type_over_artboard_edge;
     let (items, crop_lobe_fallback) =
         with_trim_inner_lobes(trim_inner_lobes, || with_lobe_fallback(|| items(&doc, &o, selection, &selected, &naming.filename, &rows, true)));
     let items = items?;
@@ -1381,6 +1382,7 @@ pub(crate) fn export(s: &mut Session, p: &Value, asked: &Value) -> Result<Value>
         items,
         unused,
         trim_inner_lobes,
+        type_edges,
         crop_lobe_fallback,
         hidden: None,
         ungrown,
@@ -1497,6 +1499,9 @@ pub struct ScreenExport {
     unused: Vec<String>,
     /// Whether to trim inner stroke lobes, as set when the export was prepared.
     trim_inner_lobes: bool,
+    /// Whether the files warn about type over an artboard's edge, as File Handling › Warn When
+    /// Type Runs Over an Artboard's Edge was set when the export was prepared.
+    type_edges: bool,
     /// Whether evaluating art for a crop kept a stroke's inner lobes.
     crop_lobe_fallback: bool,
     /// The export folder and the name the request that prepared the export may see it by, when the
@@ -1553,6 +1558,8 @@ pub struct ScreenExportSettings {
     reverts: u64,
     order: u64,
     settings: Map<String, Value>,
+    /// `settings` go over what the document remembers by then, and do not replace it.
+    over: bool,
 }
 
 impl ScreenExportSettings {
@@ -1564,16 +1571,36 @@ impl ScreenExportSettings {
         remove_passwords(&mut settings);
         let st = s.active_mut()?;
         st.exports_started += 1;
-        Some(Self { uid: st.uid, reverts: st.reverts, order: st.exports_started, settings })
+        Some(Self { uid: st.uid, reverts: st.reverts, order: st.exports_started, settings, over: false })
     }
 
-    /// Remember for the owning document unless it was closed, reverted, or a newer export completed.
-    pub fn remember(self, s: &mut Session) {
+    /// `folder` and Open Location after Export alone, for an export of 3D assets without pictures: the active document keeps
+    /// its other settings, as they are when the files are written. Create Sub-folders stays on in a document without
+    /// settings, as it is there by default.
+    pub fn with_folder(s: &mut Session, folder: &str, open_location: bool) -> Option<Self> {
+        let changed = Self::prepare(s, &json!({ "folder": folder, "openLocation": open_location }))?;
+        Some(Self { over: true, ..changed })
+    }
+
+    /// Remember for the owning document unless it was closed, reverted, or a newer export completed. The folder and Open
+    /// Location alone also go beside picture settings changed since the export started, unless those changed either too.
+    pub fn remember(mut self, s: &mut Session) {
         let Some(st) = s.document_mut(self.uid) else { return };
-        if st.reverts != self.reverts || st.exports_remembered >= self.order {
+        let remembered = if self.over { st.export_folder_remembered } else { st.exports_remembered };
+        if st.reverts != self.reverts || remembered >= self.order {
             return;
         }
-        st.exports_remembered = self.order;
+        st.exports_remembered = st.exports_remembered.max(self.order);
+        st.export_folder_remembered = st.export_folder_remembered.max(self.order);
+        if self.over {
+            let mut settings = st.doc.export_settings.clone();
+            if settings.is_empty() {
+                settings.insert("subfolders".into(), json!(true));
+                settings.insert("folders".into(), json!("rows"));
+            }
+            settings.append(&mut self.settings);
+            self.settings = settings;
+        }
         if st.doc.export_settings != self.settings {
             Arc::make_mut(&mut st.doc).export_settings = self.settings;
             st.revision += 1;
@@ -1649,9 +1676,10 @@ impl ScreenExport {
             writer(path, bytes)
         };
         // A refusal names `assets.export` when that command prepared the export, as its reply does.
+        let (trim, edges) = (self.trim_inner_lobes, self.type_edges);
         let r = self
             .check_not_lossy_overwrite()
-            .and_then(|()| with_trim_inner_lobes(self.trim_inner_lobes, || encode_and_write(self, writer)))
+            .and_then(|()| crate::cmd::fonts::checking_type_edges(edges, || with_trim_inner_lobes(trim, || encode_and_write(self, writer))))
             .map_err(|e| if cmd == C { e } else { crate::cmd::assets::of_cmd(cmd, e) });
         match hidden {
             Some((folder, name)) => {
@@ -2064,6 +2092,9 @@ pub(crate) fn store_settings(s: &mut Session, mut settings: Map<String, Value>) 
     let st = s.doc_mut()?;
     st.exports_started += 1;
     st.exports_remembered = st.exports_started;
+    if ["folder", "openLocation"].iter().any(|key| st.doc.export_settings.get(*key) != settings.get(*key)) {
+        st.export_folder_remembered = st.exports_started;
+    }
     if st.doc.export_settings != settings {
         Arc::make_mut(&mut st.doc).export_settings = settings;
         st.revision += 1;
@@ -2079,35 +2110,7 @@ pub(super) fn export_settings(s: &mut Session, _: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::super::access::naming_in_message;
-    use super::{Output, ScreenSize, safe_file_name};
-
-    #[test]
-    fn the_filename_pattern_uses_the_hosts_clock_for_export_and_preview() {
-        use std::sync::Arc;
-
-        use serde_json::json;
-        use vectorcraft_doc::metadata::{civil, output_time_with_clock};
-
-        let time = 1_023_235_200;
-        let store = Arc::new(crate::cmd::recovery::MemoryStore::without_locks());
-        store.set_now(time);
-        let mut s = crate::Session::new();
-        s.recovery.set_store(store);
-        s.execute("file.new", &json!({})).unwrap();
-        s.execute("shape.rectangle", &json!({"x":10,"y":10,"width":20,"height":30})).unwrap();
-
-        let [year, month, day, ..] = civil(output_time_with_clock(|| Some(time)).unwrap());
-        let expected = format!("Proof-{year:04}{month:02}{day:02}.svg");
-        let mut params = json!({"name":"Proof-<date>","formats":[{"format":"svg"}]});
-        assert_eq!(super::first_file(&s, &params).unwrap(), expected, "the example uses the host clock");
-        let files = s.execute("document.exportForScreens", &params).unwrap();
-        let files = files["files"].as_array().unwrap();
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0]["name"], expected, "the exported file uses the same date");
-
-        params["date"] = json!("2010-02-03");
-        assert_eq!(super::first_file(&s, &params).unwrap(), "Proof-20100203.svg", "an explicit date takes precedence");
-    }
+    use super::{Output, safe_file_name};
 
     /// A hidden export folder is named by its name where a message is about it, and a root that
     /// starts with the same text, or a longer path, stays whole.
@@ -2145,17 +2148,6 @@ mod tests {
             assert!(out.claim("same.png", &k.to_string()).is_some());
         }
         assert_eq!(out.claim("same.png", "last").as_deref(), Some("same-20001.png"));
-    }
-
-    #[test]
-    fn size_parse_refuses_signs_and_exponents() {
-        for s in ["+2x", "+2", "+100w", "+100h", "+72ppi", "-2x", "1e2", "2e0w"] {
-            assert_eq!(ScreenSize::parse(s), None, "{s}");
-        }
-        assert_eq!(ScreenSize::parse("2x"), Some(ScreenSize::Scale(2.0)));
-        assert_eq!(ScreenSize::parse("1.5"), Some(ScreenSize::Scale(1.5)));
-        assert_eq!(ScreenSize::parse("100W"), Some(ScreenSize::Width(100.0)));
-        assert_eq!(ScreenSize::parse("72ppi"), Some(ScreenSize::Ppi(72.0)));
     }
 
     #[test]

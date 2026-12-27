@@ -204,7 +204,14 @@ pub const PREF_SPECS: &[PrefSpec] = &[
     p!("repeatOptionsOnMake", "General", "Repeat", "Open Repeat Options After Making a Repeat", bool),
     p!("repeaterLastSettings", "General", "Repeat", "Start New Repeaters From the Last Settings", bool),
     p!("repeatPreviewRadialMirror", "General", "Repeat", "Preview in Radial and Mirror Repeat Options", bool),
-    p!("repeaterResizeChangesCount", "General", "Repeat", "Resize Repeater Grids by Changing the Copy Count", bool),
+    p!(
+        at "Repeater panel: Resize Changes Copy Count",
+        "repeaterResizeChangesCount",
+        "General",
+        "Repeat",
+        "Resize Repeater Grids by Changing the Copy Count",
+        bool
+    ),
     p!("usePreciseCursors", "General", "Options", "Use Precise Cursors", bool),
     p!("showToolTips", "General", "Options", "Show Tool Tips", bool),
     p!("showToolCards", "General", "Options", "Show Tool Cards", bool),
@@ -217,6 +224,7 @@ pub const PREF_SPECS: &[PrefSpec] = &[
     p!("repeaterReleaseSelectsShapes", "General", "Repeat", "Select Only the Shapes When Releasing a Repeater", bool),
     p!("selectSameTintPercent", "General", "Options", "Select Same Tint %", bool),
     p!("showHomeScreen", "General", "Options", "Show the Home Screen When No Documents Are Open", bool),
+    p!("actionStudioAutoRecord", "General", "Options", "Start Action Studio Recording Automatically", bool),
     p!("newDocumentClipboardPreset", "General", "New Document", "Offer a Clipboard Preset Sized to Copied Art", bool),
     p!("usePreviewBounds", "General", "Options", "Use Preview Bounds", bool),
     p!("alignOpticalCenters", "General", "Options", "Align by Optical Center", bool),
@@ -237,6 +245,7 @@ pub const PREF_SPECS: &[PrefSpec] = &[
     p!("altSelectsMenuBar", "General", "Options", "Alt Key Selects the Menu Bar", bool),
     p!("scrubNumericFields", "General", "Options", "Scrub Numeric Fields by Dragging", bool),
     p!("wholeInkPercents", "General", "Options", "Show CMYK and Gray Percents as Whole Numbers", bool),
+    p!("showSelectionCountInControlBar", "General", "Options", "Show Selection Count in Control Bar", bool),
     p!("trackpadRotateView", "General", "Options", "Trackpad Gesture to Rotate View", bool),
     p!("panWithSpaceWithoutClick", "General", "Options", "Pan Without Clicking While Holding Space", bool),
     p!("holdToolKeys", "General", "Options", "Hold a Tool Shortcut to Use the Tool Temporarily", bool),
@@ -440,20 +449,34 @@ pub const PREF_SPECS: &[PrefSpec] = &[
         choice(&[
             ("en-US", "English: USA"),
             ("en-GB", "English: UK"),
+            ("en-CA", "English: Canadian"),
             ("de", "German"),
             ("de-CH", "German: Swiss"),
             ("fr", "French"),
+            ("fr-CA", "French: Canadian"),
             ("it", "Italian"),
             ("es", "Spanish"),
             ("ca", "Catalan"),
             ("pt", "Portuguese"),
+            ("pt-BR", "Portuguese: Brazilian"),
             ("nl", "Dutch"),
             ("da", "Danish"),
             ("sv", "Swedish"),
             ("fi", "Finnish"),
             ("nb", "Norwegian"),
+            ("nn", "Norwegian: Nynorsk"),
+            ("is", "Icelandic"),
+            ("et", "Estonian"),
+            ("lv", "Latvian"),
+            ("lt", "Lithuanian"),
             ("pl", "Polish"),
             ("cs", "Czech"),
+            ("sk", "Slovak"),
+            ("sl", "Slovenian"),
+            ("hu", "Hungarian"),
+            ("ro", "Romanian"),
+            ("el", "Greek"),
+            ("uk", "Ukrainian"),
             ("ru", "Russian"),
             ("bg", "Bulgarian"),
             ("sr-Cyrl", "Serbian: Cyrillic"),
@@ -538,6 +561,7 @@ pub const PREF_SPECS: &[PrefSpec] = &[
     p!("toolIconSize", "User Interface", "", "Tool Icon Size", choice(&[("regular", "Regular"), ("large", "Large"), ("extraLarge", "Extra Large")])),
     p!("openDocumentsAsTabs", "User Interface", "", "Open Documents As Tabs", bool),
     p!("largeTabs", "User Interface", "", "Large Tabs", bool),
+    p!("compactTabs", "User Interface", "", "Compact Tabs", bool),
     p!("regularWidthTabTitles", "User Interface", "", "Regular-Width Tab Titles", bool),
     p!("menuToggleCheckmarks", "User Interface", "Menus", "Use Checkmarks for Menu Toggles", bool),
     p!("systemTitleBar", "User Interface", "", "System Title Bar", bool),
@@ -578,6 +602,7 @@ pub const PREF_SPECS: &[PrefSpec] = &[
         "Export Selection: One Asset Per Object",
         bool
     ),
+    p!("warnTypeOverArtboardEdge", "File Handling", "", "Warn When Type Runs Over an Artboard's Edge", bool),
     p!("autosaveRecovery", "File Handling", "Data Recovery", "Automatically Save Recovery Data", bool),
     p!("autosaveInterval", "File Handling", "Data Recovery", "Save Every", int(1, 60)),
     p!("recoveryFolder", "File Handling", "Data Recovery", "Recovery Folder", text),
@@ -1266,14 +1291,17 @@ pub(crate) fn import_for_build(s: &mut Session, p: &Value, face_embedded: bool, 
 
 /// The preferences as `prefs.get`, `prefs.list`, `prefs.set` and `prefs.reset` show them to the
 /// request being served. Under automation read roots, a folder preference ([`FOLDER_PREFS`]) outside
-/// them is `null`, as `ui.inspect` leaves it out, and an export preset's `folder` outside them is
-/// left out. An empty value (the default folder) and a scratch
+/// them is `null`, as `ui.inspect` leaves it out, an export preset's `folder` outside them is
+/// left out, and a page background image outside them in Save for Web's settings and presets is
+/// empty ([`super::webexport::leave_out_hidden_backgrounds`]), as one a script's command may not read is. An empty value (the default folder) and a scratch
 /// disk choice ([`SCRATCH_CHOICES`]) are shown. Without roots the preferences are shown as they are,
 /// without the records of who chose a folder ([`CONFINED_FOLDERS`]).
 fn shown_prefs(prefs: &Prefs) -> Value {
     let mut all = prefs.to_json();
     if let Some(all) = all.as_object_mut() {
         all.retain(|key, _| !CONFINED_FOLDERS.contains(&key.as_str()));
+        // Also for a script's command, which `webExport.settings` answers by the same rule.
+        super::webexport::leave_out_hidden_backgrounds(all);
     }
     if crate::file_access::current().is_none() {
         return all;

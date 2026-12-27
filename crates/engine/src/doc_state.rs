@@ -1,8 +1,8 @@
-use super::error::{EngineError, Result};
 use super::history::{History, HistoryEntry, Holds, TransformAgain};
 use super::interaction::{Interaction, LastTransform, UndoGroup};
 use super::swatch_state::SwatchEdit;
 use super::{Arc, Document, NodeId, NodeKind, Paint, Selection, Value, cmd, file_access};
+use super::{EngineError, Result};
 
 /// Rollback tracks edits separately from explicit choices, retaining their order and chosen root.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,6 +182,8 @@ pub struct DocState {
     /// Ordering of prepared and successfully remembered screen exports, scoped to this document.
     pub(crate) exports_started: u64,
     pub(crate) exports_remembered: u64,
+    /// The last export, or change to the export settings, that set their folder or Open Location, numbered like the two above.
+    pub(crate) export_folder_remembered: u64,
     /// Advances when Undo, Redo or a canceled undo group restores an older document snapshot. The same node ID can name different objects
     /// across that boundary.
     pub history_restores: u64,
@@ -195,6 +197,9 @@ pub struct DocState {
     /// in place, each with the new-art fill and stroke the interaction began with. [`DocState::was_canceled`] tells
     /// whether an interaction is among them. A commit adds nothing. It is not saved.
     canceled_interactions: Vec<(std::sync::Weak<Selection>, Paint, Paint)>,
+    /// Whether laying the document out after a change of the Language packs failed, so its threads
+    /// flow again the next time it is measured ([`DocState::measuring_failed`]). It is not saved.
+    pub(crate) threads_wait_for_packs: bool,
     /// Advances when a canceled interaction, Exit Symbol Editing Mode taking
     /// back the entering step, Discard Empty Type taking back the step that made the text, a failed
     /// `command.batch`, or a command that panicked puts back an older document snapshot. A canceled plug-in run advances it
@@ -213,6 +218,10 @@ pub struct DocState {
     /// Check Spelling's Ignore All: the words (as craft-proof keys them, lower case) a spelling
     /// check of this document skips. Kept while the document is open: not saved, not undoable.
     pub spelling_ignored: std::collections::BTreeSet<String>,
+    /// The document's Action Studio list: the commands recorded as they run, with the panel's
+    /// groups and locks. Stored in an `Arc` so cloning `DocState` for batch rollback is O(1).
+    /// Kept while the document is open: not saved, not undoable.
+    pub action_studio: Arc<vectorcraft_doc::ActionStudio>,
     /// View → Show Transparency Grid, per document (saved view state, not undoable).
     pub transparency_grid: bool,
     /// View → Show Missing Links: transient canvas decoration, never document artwork.
@@ -684,6 +693,7 @@ impl DocState {
         let active_layer = doc.default_layer();
         // Saved view state lives here while the document is open (saves write it back).
         let view = doc.last_view.take();
+        let action_studio = Arc::new(vectorcraft_doc::ActionStudio::default());
         let transparency_grid = std::mem::take(&mut doc.transparency_grid);
         let saved_open = doc.layers_open.take();
         let layers_open = OpenRows::new(&doc, saved_open);
@@ -730,14 +740,17 @@ impl DocState {
             reverts: 0,
             exports_started: 0,
             exports_remembered: 0,
+            export_folder_remembered: 0,
             history_restores: 0,
             symbol_entries_taken_back: Vec::new(),
             svg_source_targets: Default::default(),
             canceled_interactions: Vec::new(),
+            threads_wait_for_packs: false,
             rollbacks: 0,
             opened_as_tab: true,
             mask_view: None,
             spelling_ignored: Default::default(),
+            action_studio,
             transparency_grid,
             show_missing_links: false,
             missing_link_markers: None,
@@ -1046,6 +1059,11 @@ impl DocState {
                 }
                 e.recost_paints();
                 self.trim_history();
+            }
+            if self.undo_group.is_none()
+                && let Some(e) = self.history.undo.last_mut()
+            {
+                e.new_art_weight = it.new_art_weight;
             }
             self.revision += 1;
         }

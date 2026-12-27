@@ -402,11 +402,10 @@ fn is_modified(r: &Value) -> bool {
 /// The status bar shows the line `done` makes of the reply `r` with the reply's `warnings`, or the
 /// error.
 fn report(app: &mut VectorcraftApp, r: Result<Value, String>, done: impl FnOnce(&Value) -> String) {
-    let msg = match r {
-        Ok(v) => with_warnings(done(&v), &v),
-        Err(e) => e,
-    };
-    app.status(msg);
+    match r {
+        Ok(v) => crate::io::show_with_notes(app, with_warnings(done(&v), &v), crate::io::notes_of(&v)),
+        Err(e) => app.status(e),
+    }
 }
 
 /// The status bar's line for `n` relinked images.
@@ -424,11 +423,12 @@ pub(crate) fn update_reply_status(reply: &Value) -> String {
 }
 
 /// The status bar's line `status` with the `warnings` of a command's reply after it.
-fn with_warnings(status: String, reply: &Value) -> String {
-    // Some warnings end with a period of their own.
+pub(crate) fn with_warnings(status: String, reply: &Value) -> String {
+    // Some warnings end with a period of their own, and so do some errors `status` ends with.
+    let bare = |s: &str| s.strip_suffix('.').unwrap_or(s).to_string();
     let warnings = reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str);
-    let warnings = warnings.map(|w| w.strip_suffix('.').unwrap_or(w)).collect::<Vec<_>>().join(". ");
-    if warnings.is_empty() { status } else { format!("{status}. {warnings}") }
+    let warnings = warnings.map(bare).collect::<Vec<_>>().join(". ");
+    if warnings.is_empty() { status } else { format!("{}. {warnings}", bare(&status)) }
 }
 
 /// `links.embed` with `p` from a menu, a shortcut or a toolbar: Embed Image without the counts. The

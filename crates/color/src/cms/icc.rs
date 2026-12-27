@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use craft_cms::pipeline::Stage;
 use craft_cms::profile::Lut;
-use craft_cms::{Builtin, ColorSpace, Curve, Intent as CmsIntent, Profile, ProfileClass, Transform, TransformOptions, synth};
+use craft_cms::{Builtin, ColorSpace, Curve, Intent as CmsIntent, Pcs, Profile, ProfileClass, Transform, TransformOptions, synth};
 use sha2::{Digest, Sha256};
 
 use super::{CmsError, Intent, ProfileKind, lab, profiles_generation};
@@ -380,6 +380,10 @@ impl IccProfile {
             p.trc = Some(curves);
         }
         Ok(Self { source: Some(source), ..Self::from_profile(name, p)? })
+    }
+
+    pub(super) fn has_bytes(&self, bytes: &[u8]) -> bool {
+        self.source.as_ref().is_some_and(|source| source.as_slice() == bytes)
     }
 
     pub(super) fn with_document_lifetime(mut self) -> Self {
@@ -810,6 +814,33 @@ impl IccProfile {
             None => return None,
         };
         black_luminance(values, linear, into)
+    }
+
+    /// A matrix ICC profile with this RGB profile's primaries and media white and the standard sRGB
+    /// tone curve. It uses an XYZ connection space and is input class unless the source is display class.
+    /// Returns `None` for non-RGB profiles, profiles with missing or noninvertible colorants, or
+    /// profiles whose media white matches sRGB's and whose full primary mixes differ by less than
+    /// half an 8-bit step.
+    pub fn with_srgb_curve(&self) -> Option<Vec<u8>> {
+        let matrix = self.profile.matrix.filter(|_| self.kind == ProfileKind::Rgb)?;
+        craft_cms::math::invert(&matrix)?;
+        let srgb = Builtin::Srgb.profile();
+        // A channel near 0 moves the most, and it does so in the full mixes of the primaries.
+        let mix = |m: &[[f64; 3]; 3], bits: usize| {
+            lab::xyz_to_srgb_unclipped(m.map(|row| (0..3).filter(|i| (bits >> i) & 1 == 1).map(|i| row[i]).sum::<f64>() as f32))
+        };
+        let own = srgb.matrix?;
+        let same_white = self.profile.white_point.into_iter().zip(srgb.white_point).all(|(a, b)| (a - b).abs() < 1e-4);
+        if same_white && (1..8).all(|bits| mix(&matrix, bits).iter().zip(mix(&own, bits)).all(|(a, b)| (a - b).abs() < 0.5 / 255.0)) {
+            return None;
+        }
+        let mut profile = srgb.clone();
+        profile.matrix = Some(matrix);
+        profile.chad = self.profile.chad;
+        profile.white_point = self.profile.white_point;
+        profile.class = if self.profile.class == ProfileClass::Display { ProfileClass::Display } else { ProfileClass::Input };
+        profile.pcs = Pcs::Xyz;
+        Some(encode(&labelled(profile, &format!("{} (sRGB curve)", self.name))))
     }
 
     /// Whether transforms can be built for this profile (checked at registration).

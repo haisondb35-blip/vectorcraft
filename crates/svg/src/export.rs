@@ -34,7 +34,7 @@ mod variables;
 
 pub(crate) use images::SHARED_IMAGE;
 use images::{ImageLog, ImageTag};
-use nodes::{BlendsInside, MaskLog, SharedMasks, SymbolDef, SymbolKey};
+use nodes::{BlendSearch, BlendsInside, MaskLog, SharedMasks, ShownArt, SymbolDef, SymbolKey};
 pub(crate) use nodes::{MASK_FLAGS, MIXES, Reuse, UNPAINTED};
 use output::{entity_value, latin1_refs, valid_xml_value, xml_attr_escape, xml_text};
 pub(crate) use output::{object_id_name, sanitize_id};
@@ -229,6 +229,7 @@ fn write(
         class_ids: HashMap::new(),
         user_class_prefixes: HashSet::new(),
         used_ids: HashSet::new(),
+        identified: HashSet::new(),
         next_suffix: HashMap::new(),
         next_fresh: HashMap::new(),
         linked_names: HashSet::new(),
@@ -253,6 +254,9 @@ fn write(
         definition_blends: None,
         shared_blends: HashMap::new(),
         blends_inside: Default::default(),
+        symbol_blends: Default::default(),
+        blend_search: Default::default(),
+        inline_runs: Default::default(),
         anonymous: false,
         suppress_identity: false,
         knockout_filters: HashMap::new(),
@@ -267,6 +271,7 @@ fn write(
         observe_image,
         instance_xf: Affine::IDENTITY,
         stroke_instance_xf: Affine::IDENTITY,
+        around_stretch: 1.0,
         stroke_space: StrokeSpace::Placed,
         stroke_first: false,
         exact_type: false,
@@ -544,6 +549,8 @@ struct Writer<'a> {
     class_ids: HashMap<String, usize>,
     user_class_prefixes: HashSet<String>,
     used_ids: HashSet<String>,
+    /// The objects whose id an element has already ([`Self::id_attr`]).
+    identified: HashSet<NodeId>,
     /// The next suffix to try for a base name, so a repeated name doesn't probe the ones taken again.
     next_suffix: HashMap<String, usize>,
     /// The next number [`Writer::fresh_id`] tries for a prefix (every lower one is taken).
@@ -552,9 +559,10 @@ struct Writer<'a> {
     linked_names: HashSet<String>,
     names: HashMap<NodeId, String>,
     depth: usize,
-    /// `<pattern>` def ids by pattern name + placement, each with how deep its content nests: one
-    /// whose patterns were cut at the depth limit serves only the depth it was written at.
-    patterns: HashMap<String, Vec<(String, PatternNesting)>>,
+    /// `<pattern>` def ids by pattern name + placement, each with how deep its content nests (one
+    /// whose patterns were cut at the depth limit serves only the depth it was written at) and the
+    /// [`Self::around_stretch`] it was written for (1 except in SVG Tiny).
+    patterns: HashMap<String, Vec<(String, PatternNesting, f64)>>,
     /// Gradient def ids by content (everything but the id).
     gradients: HashMap<String, String>,
     /// Pattern tiles being written inside one another.
@@ -601,6 +609,13 @@ struct Writer<'a> {
     /// What [`Writer::blends_of`] found in each container it looked at, by address. The container is
     /// kept with it, so no other one takes the address.
     blends_inside: std::cell::RefCell<HashMap<usize, (Arc<Node>, BlendsInside)>>,
+    /// What [`Writer::symbol_blends`] found in the art of each symbol it looked at, with the overrides
+    /// on it.
+    symbol_blends: std::cell::RefCell<HashMap<ShownArt, BlendsInside>>,
+    /// The search of symbol art under way ([`Writer::search_symbol_art`]).
+    blend_search: std::cell::RefCell<Option<BlendSearch>>,
+    /// What [`Writer::drawn_inline_runs`] found in the type of each object it laid out, with that type.
+    inline_runs: std::cell::RefCell<HashMap<vectorcraft_doc::NodeId, (vectorcraft_doc::TextObject, Vec<usize>)>>,
     /// Writing a copy of an object (a knockout mask): no object ids, so they stay unique.
     anonymous: bool,
     /// Suppress duplicate object identity while retaining character links.
@@ -634,6 +649,9 @@ struct Writer<'a> {
     /// The placement of the instances written out as their own art around the current art, relative
     /// to the current definition. Art placed before it is written starts again from identity.
     stroke_instance_xf: Affine,
+    /// How much the patterns and the groups of scaled type around the current art enlarge it, which
+    /// [`Self::xf`] leaves out: clips outside strokes are as fine as both ask for.
+    around_stretch: f64,
     /// How the strokes of the current art follow its placement.
     stroke_space: StrokeSpace,
     /// Whether the characters being written have their stroke under their fill.

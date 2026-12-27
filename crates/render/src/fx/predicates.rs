@@ -157,15 +157,17 @@ pub(crate) fn has_object_fx(n: &Node) -> bool {
 /// Does the measure of `n` keep the hidden objects, guides and template layers in it, which its own
 /// effects read? That of a Shaper group does, and that of an object with a visible geometry,
 /// Pathfinder, Crop Marks or 3D effect, or with a visible effect on one of its own visible fills or
-/// strokes.
+/// strokes, other than the one by which Document Setup › Don't Fill Open Paths leaves open subpaths
+/// out of a fill ([`vectorcraft_doc::open_fills::CLOSED_PARTS`]).
 pub(crate) fn keeps_undrawn(n: &Node) -> bool {
+    use vectorcraft_doc::open_fills::is_part_effect;
     n.extras().shaper.is_some()
         || effects::has_geometry(&n.appearance.effects)
         || effects::has_pathfinder(n)
         || effects::has_crop_marks(n)
         || effects::has_revolve(n)
         || effects::has_solid(n)
-        || n.appearance.items.iter().any(|i| i.visible() && visible(i.effects()))
+        || n.appearance.items.iter().any(|i| i.visible() && i.effects().iter().any(|e| e.visible && !is_part_effect(&e.id)))
 }
 
 /// The alternate-art dispatches other than a group or layer's own container appearance.
@@ -180,6 +182,7 @@ fn object_fx(n: &Node, containers: bool) -> bool {
         || effects::has_transform_art(n)
         || (containers && effects::has_container_appearance(n))
         || effects::has_crop_marks(n)
+        || effects::has_vector_bevel(n)
         || effects::addons::halftone::has_halftone(n)
         || effects::has_adjustment(n)
         || effects::has_revolve(n)
@@ -236,6 +239,7 @@ pub(super) fn reads_outside(n: &Node) -> bool {
             || effects::has_revolve(c)
             || effects::has_solid(c)
             || effects::has_adjustment(c)
+            || effects::has_vector_bevel(c)
             || effects::addons::halftone::has_halftone(c)
             || effects::has_painted_plugin_effect(c)
             || c.extras().mask.as_ref().is_some_and(|m| reads_outside(&m.art))

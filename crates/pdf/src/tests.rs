@@ -40,6 +40,7 @@ mod measuring;
 mod mesh_export;
 mod nested_patterns;
 mod output;
+mod pattern_overprint;
 mod pdf13;
 mod pdfx;
 mod print;
@@ -1500,6 +1501,38 @@ fn opacity_mask_exports_as_luminosity_soft_mask() {
     assert!(text.contains("/Luminosity"));
 }
 
+#[test]
+fn print_separations_leaves_out_art_with_an_undecodable_image_mask() {
+    let mut d = doc(100.0, 100.0);
+    d.images.insert("mask".into(), ImageBlob::png(cut_image(craft_image_codecs::Format::Png, b"IDAT", 4)));
+    let mask = Node::new(
+        NodeId(0),
+        NodeKind::Image(Box::new(ImageObject {
+            key: "mask".into(),
+            width: 4,
+            height: 2,
+            xf: Affine::translate((10.0, 10.0)) * Affine::scale(10.0),
+            link: None,
+            placement: Default::default(),
+            pixels: None,
+        })),
+    );
+    let mut masked = rect_node(Rect::new(10.0, 10.0, 50.0, 30.0), Color::BLACK);
+    masked.extras_mut().mask = Some(Box::new(vectorcraft_doc::OpacityMask::new(mask, false)));
+    add(&mut d, masked);
+    add(&mut d, rect_node(Rect::new(60.0, 60.0, 80.0, 80.0), Color::BLACK));
+    let mut opts = PrintOptions::default();
+    opts.settings.output.mode = crate::OutputMode::Separations;
+    opts.settings.output.inks =
+        ["Cyan", "Magenta", "Yellow"].map(|name| InkSettings { name: name.into(), print: false, ..Default::default() }).into();
+    let report = print(&d, &opts).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("couldn't be decoded")));
+    let back = import(&report.bytes).unwrap();
+    let paths: Vec<_> = leaves(&back).into_iter().filter_map(Node::geometric_bounds).collect();
+    assert_eq!(paths.len(), 1);
+    assert!((paths[0].width() - 20.0).abs() < 0.01);
+}
+
 /// The warnings and path count after exporting an image mask and a separate rectangle.
 fn image_mask_report(colorized: bool, available: bool, nested: bool, unwritable: bool) -> (Vec<String>, usize) {
     let mut d = doc(100.0, 100.0);
@@ -1608,7 +1641,7 @@ fn catalog_lang(pdf: &[u8]) -> Option<String> {
 #[test]
 fn the_catalog_gives_the_document_language() {
     let mut d = doc(100.0, 100.0);
-    for (language, tag) in [(None, "en-US"), (Some("French"), "fr"), (Some("German: Swiss"), "de-CH")] {
+    for (language, tag) in [(None, "en-US"), (Some("French"), "fr"), (Some("German: Swiss"), "de-CH"), (Some("Portuguese: Brazilian"), "pt-BR")] {
         if let Some(language) = language {
             d.setup.language = language.into();
         }
@@ -1849,7 +1882,7 @@ fn outlined_colr_glyphs_show_on_an_artboard_away_from_the_origin() {
 /// registers stays. It stands in for the SVG importer: a document that holds an index gives the
 /// square of [`cmykblend::glyph_fill`], and any other gives a square one em wide that multiplies,
 /// in a group at 50%.
-fn read_svg_glyphs() {
+pub(crate) fn read_svg_glyphs() {
     use kurbo::Shape as _;
     vectorcraft_text::set_svg_glyph_reader(|document, _, upem, _, _| {
         if let Some(square) = cmykblend::glyph_fill(document) {

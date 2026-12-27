@@ -122,12 +122,29 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("type.recentFont13", "Recent Font 13", "", "{} apply the 13. most recently used font"),
     ("type.recentFont14", "Recent Font 14", "", "{} apply the 14. most recently used font"),
     ("type.recentFont15", "Recent Font 15", "", "{} apply the 15. most recently used font"),
-    ("file.clearRecent", "Clear Recent Files", "", "{}"),
+    ("file.clearRecent", "Clear Recent Files", "", "{} empties Open Recent Files and Reopen Closed Document"),
+    (
+        "file.reopenClosed",
+        "Reopen Closed Document",
+        "",
+        "{position?: 1-5} undo close, restore tab, reopen tab: bring back the document closed last, or the one at `position` in File › Reopen Closed Document (1 is the newest), in its old tab place with its view, undo steps and unsaved changes, and take it off the list → {index, title}; document.activate's result when its file is open already, and a version with unsaved changes or whose file has changed then stays on the list; {pending: \"reopenClosed\"} while a dialog asks whether to reopen the closed version or the file, which has changed on disk since; document.open's result when memory ran short and the file is read again. The list holds the 5 documents a person closed last. Closes by control requests, scripts, actions and plug-ins are not on it, except a control request's close while a person's Close All or Quit waits for a file to be written",
+    ),
+    ("file.reopenClosed1", "Reopen Closed Document 1", "", "{} bring back the document closed last (file.reopenClosed)"),
+    ("file.reopenClosed2", "Reopen Closed Document 2", "", "{} bring back the document closed second to last (file.reopenClosed)"),
+    ("file.reopenClosed3", "Reopen Closed Document 3", "", "{} bring back the document closed third to last (file.reopenClosed)"),
+    ("file.reopenClosed4", "Reopen Closed Document 4", "", "{} bring back the document closed fourth to last (file.reopenClosed)"),
+    ("file.reopenClosed5", "Reopen Closed Document 5", "", "{} bring back the document closed fifth to last (file.reopenClosed)"),
     (
         "type.createFont",
         "Create Font…",
         "",
         "{} opens Create Font. Import outlines from TTF, OTF, WOFF or WOFF2 into a new drawing. With a drawing open, preview text or export character artboards as TTF, OTF, WOFF, WOFF2, SVG or UFOZ.",
+    ),
+    (
+        "type.addSelectionAsCharacters",
+        "Add Selection as Characters…",
+        "",
+        "{} opens Create Font and a dialog that shows the selected objects in reading order. Type one character for each object, move or copy the art, and set its scale or fit it to the glyph artboards. To add the characters without the dialog, use document.addSelectionAsCharacters.",
     ),
     ("type.findFont", "Find Font…", "", "{} open the Find Font dialog (engine: text.fonts / text.replaceFont / select.font)"),
     (
@@ -281,6 +298,36 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "Use Precise Cursors",
         "",
         "{} toggle General › Use Precise Cursors: the drawing tools' pointers become a crosshair → true when on",
+    ),
+    (
+        "ui.gradient.contourType",
+        "Show Contour Gradient Type",
+        "",
+        "{on?: bool} show or hide the Contour type in the Gradient panel's Type row: the preference `showContourGradient`; without `on` it toggles; returns the new state. Showing it also ends the panel's Hide Options. Art that has a contour gradient shows its type either way",
+    ),
+    (
+        "ui.align.outsideEdgeButtons",
+        "Show Outside Edge Align Buttons",
+        "",
+        "{on?: bool} show or hide the outside edge buttons under Align Objects in the Align panel: the preference `alignOutsideEdges`; without `on` it toggles; returns the new state",
+    ),
+    (
+        "ui.align.pushTogetherButtons",
+        "Show Push Together Buttons",
+        "",
+        "{on?: bool} show or hide the Push Together buttons under Distribute Spacing in the Align panel: the preference `alignPushTogether`; without `on` it toggles; returns the new state. Showing them also ends the panel's Hide Options",
+    ),
+    (
+        "type.eastAsianOptions",
+        "Show East Asian Options",
+        "",
+        "{on?: bool} show or hide the East Asian type options, in the Character and Paragraph panels and everywhere else the preference `showEastAsianOptions` shows them; without `on` it toggles; returns the new state. Showing them also ends Hide Options in both panels",
+    ),
+    (
+        "type.indicOptions",
+        "Show Indic Options",
+        "",
+        "{on?: bool} show or hide the Indic and Middle Eastern type options, in the Character and Paragraph panels and everywhere else the preference `showIndicOptions` shows them; without `on` it toggles; returns the new state. Showing them also ends Hide Options in both panels",
     ),
     (
         "imageTrace.preview",
@@ -634,7 +681,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "view.rotateToSelection",
         "Rotate View to Selection",
         "",
-        "{} turn the view about the center of the canvas to the angle the selected objects share (selectionRotation in document.inspect, 0 when they differ), so their bounding box is square to the window; returns {angle}",
+        "{} turn the view about the center of the canvas to the angle of the selection's bounding box as the canvas shows it, so the box is square to the window: the angle the selected objects share, those inside another selected one left out, and 0 when their angles differ or anchors are selected; returns {angle}",
     ),
     ("view.rotateReset", "Reset Rotate View", "Cmd+Shift+1", "{}"),
     (
@@ -2002,7 +2049,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "ui.placementOptionsDialog",
         "Placement Options…",
         "",
-        "{ids?} open Placement Options for images `ids` (default: the images and placed documents selected on the canvas or in the Links panel; dialog `placementOptions`: preserve as in links.placementOptions, align as an index 0-8 row by row from the top left, clip; align and clip take input only while preserve is not bounds); OK runs links.placementOptions in the document it opened in, and refuses after that document is reverted or after an Undo, a Redo or a canceled edit that put back an earlier state there (reopen the dialog). OK refuses an `align` value that is not an integer from 0 to 8 and leaves the dialog open unless `preserve` is `bounds`. With `bounds`, OK omits an invalid `align` and keeps the saved alignment.",
+        "{ids?} open Placement Options for images `ids` (default: the images and placed documents selected on the canvas or in the Links panel; dialog `placementOptions`: preserve as in links.placementOptions, align as an index 0-8 row by row from the top left, clip; align and clip take input only while preserve is not bounds; a field the images differ in is mixed, which leaves it out of the dialog's fields, and OK keeps each image's own value of it unless it is set); OK runs links.placementOptions in the document it opened in, and refuses after that document is reverted or after an Undo, a Redo or a canceled edit that put back an earlier state there (reopen the dialog). OK refuses an `align` value that is not an integer from 0 to 8 and leaves the dialog open unless `preserve` is `bounds`. With `bounds`, OK omits `align` and `clip` and keeps the saved ones.",
     ),
     (
         "ui.relinkDialog",
@@ -2213,7 +2260,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "file.saveForWeb",
         "Save for Web (Legacy)…",
         "Cmd+Alt+Shift+S",
-        "{} open Save for Web (dialog `save-for-web`: fields = the export settings under the names and values ui.inspect lists (they differ from document.exportForWeb's in places, such as format: jpeg and size: {width, height}); `preset` loads a preset, view: original|optimized|twoUp|fourUp, zoom: fit|scale, kbps, colorSelection, path (the file Save… writes; set it to save without a panel on desktop), choice: save|done; Save… remembers the settings and writes the files, Done (choice: done then OK) only remembers them); with settings = document.exportForWeb, written to path, else a picked file (the web downloads the files); both save paths scale proportionally from width, or height when width is absent; on desktop, it asks before replacing existing output files except the file confirmed by the save panel, and before replacing the file the document was read from when reading it left things out → {path, files, bytes} (asking: {pending: \"replaceFiles\"})",
+        "{} open Save for Web (dialog `save-for-web`: fields = the export settings under the names and values ui.inspect lists (they differ from document.exportForWeb's in places, such as format: jpeg and size: {width, height}); `preset` loads a preset, view: original|optimized|twoUp|fourUp, zoom: fit|scale, kbps, colorSelection, path (the file Save… writes; set it to save without a panel on desktop), outputSettingsOpen: true opens Output Settings (dialog `webOutputSettings`: fields = outputSettings of document.exportForWeb; OK remembers them for these exports, also when Save for Web is then canceled), choice: save|done; Save… remembers the settings and writes the files, Done (choice: done then OK) only remembers them); with settings = document.exportForWeb, written to path, else a picked file (the web downloads the files); both save paths scale proportionally from width, or height when width is absent; on desktop, it asks before replacing existing output files except the file confirmed by the save panel, and before replacing the file the document was read from when reading it left things out → {path, files, bytes} (asking: {pending: \"replaceFiles\"})",
     ),
     (
         "file.saveForWeb.browser",
@@ -2315,7 +2362,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "ui.installPlugin",
         "Install Plug-in…",
         "",
-        "{path?: a .wasm file or a .zip archive (desktop with pluginZipArchives enabled) | dataBase64?: the module, name?: the file name shown as its source (with dataBase64), entry?: the plug-in entry name in the .zip archive, archiveHash?: the lowercase hexadecimal SHA-256 of that archive (both options require a .zip path and are refused with dataBase64), replace?: bool (true: the user agreed it takes the place of the plug-in with its id, as plugin.install), hash?: the module's SHA-256 (as plugin.install)} install a WebAssembly plug-in (plugin.install); without a path pick one (the web opens the browser's file picker; File › Open of a .wasm installs it too). With the pluginZipArchives preference on, the desktop picker also offers .zip files; an archive that holds several .wasm or .vcplugin plug-ins, given without entry, opens dialog `pluginArchive` listing them (fields entry and entries), whose Install installs the one picked as below, from the archive as it was listed (one changed since installs nothing), and whose Cancel installs nothing, and an archive with one plug-in installs it. A plug-in that lists permissions the user hasn't granted it asks the user first, showing its name, id, version, file SHA-256 and what each permission lets it do, so does a filter that asks for a heavy budget, showing its id and file SHA-256, and so does one without replace that would take the place of another module with its id and get its settings and cache (needsReplace in plugin.inspect), showing its id and file SHA-256: OK installs it if the file still has the SHA-256 shown, Cancel installs nothing. Only a person can press OK: ui.dialog.confirm, answer_dialog and synthetic input are refused. When automation asked (a control or MCP request, synthetic input, or a file dialog one of them opened, even when the person picked the file), replace: true doesn't skip the question about replacing, and nothing in the dialog installs it, the person's OK included: the person chooses Object › Plug-ins › Install Plug-in… to install it → plugin.install's result | {pending: \"pluginArchive\"} while it asks which plug-in of an archive to install | {pending: \"pluginInstall\"} while it asks | {pending: \"pluginInstall\", approval: \"personMustStartInstall\"} while it asks what automation asked | null on the web without path or dataBase64, once the browser's file picker opens (the picked file is handled as above) | {pending: true} on the web while a Web Worker checks module bytes no worker has checked yet, after which the install goes on as above in the app",
+        "{path?: a .wasm file or a .zip archive (desktop with pluginZipArchives enabled) | dataBase64?: the module, name?: the file name shown as its source (with dataBase64), entry?: the plug-in entry name in the .zip archive, archiveHash?: the lowercase hexadecimal SHA-256 of that archive (both options require a .zip path and are refused with dataBase64), replace?: bool (true: the user agreed it takes the place of the plug-in with its id, as plugin.install), hash?: the module's SHA-256 (as plugin.install)} install a WebAssembly plug-in (plugin.install); without a path pick one (the web opens the browser's file picker; File › Open of a .wasm installs it too). With the pluginZipArchives preference on, the desktop picker also offers .zip files; an archive that holds several .wasm or .vcplugin plug-ins, given without entry, opens dialog `pluginArchive` listing them (fields entry and entries), whose Install installs the one picked as below, from the archive as it was listed (one changed since installs nothing), and whose Cancel installs nothing, and an archive with one plug-in installs it. A plug-in that lists permissions the user hasn't granted it asks the user first, showing its name, id, version, file SHA-256 and what each permission lets it do, so does a filter or an exporter that asks for a heavy budget, showing its id and file SHA-256, and so does one without replace that would take the place of another module with its id and get its settings and cache (needsReplace in plugin.inspect), showing its id and file SHA-256: OK installs it if the file still has the SHA-256 shown, Cancel installs nothing. Only a person can press OK: ui.dialog.confirm, answer_dialog and synthetic input are refused. When automation asked (a control or MCP request, synthetic input, or a file dialog one of them opened, even when the person picked the file), replace: true doesn't skip the question about replacing, and nothing in the dialog installs it, the person's OK included: the person chooses Object › Plug-ins › Install Plug-in… to install it → plugin.install's result | {pending: \"pluginArchive\"} while it asks which plug-in of an archive to install | {pending: \"pluginInstall\"} while it asks | {pending: \"pluginInstall\", approval: \"personMustStartInstall\"} while it asks what automation asked | null on the web without path or dataBase64, once the browser's file picker opens (the picked file is handled as above) | {pending: true} on the web while a Web Worker checks module bytes no worker has checked yet, after which the install goes on as above in the app",
     ),
     (
         "ui.failedPlugins",
@@ -2339,7 +2386,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "imageTrace.cancelRuns",
         "Cancel Image Trace",
         "",
-        "{} stop every Image Trace running in the background (its progress window's Cancel): it stops at its next colour and changes nothing → {cancelled: n}",
+        "{} stop every Image Trace running in the background (its progress window's Cancel): it stops at its next colour and changes nothing, but one that downloads AI Enlarge's file stops the download only and traces the image at its own size → {cancelled: n}",
     ),
     (
         "imageTrace.hideRuns",

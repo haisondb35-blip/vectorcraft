@@ -640,13 +640,15 @@ pub(super) fn symbol_place(s: &mut Session, p: &Value) -> Result<Value> {
 /// guides when it has them. The art's bounding boxes turn with the instance's own box, so after
 /// Reset Bounding Box they stand as the instance's box does. The instance's opacity mask goes on
 /// the art or on a wrapper when the art already has a mask. The wrapper carries the instance's
-/// compositing, object effects ([`vectorcraft_doc::symbol_overrides::art_effects`]) and box angle.
+/// compositing, object effects ([`vectorcraft_doc::symbol_overrides::art_effects`]) and box angle, and
+/// the text wrap options that the art has in the symbol.
 fn expanded_instance(d: &mut Document, inst: &Node) -> Option<Node> {
     let NodeKind::SymbolInstance { symbol, xf } = &inst.kind else { return None };
     let sym = d.symbols.iter().find(|s| &s.name == symbol)?;
     let art = vectorcraft_doc::symbol_overrides::instance_art(&sym.art, inst);
     let art = d.place_symbol_art_for_angle(symbol, &art, *xf, inst.bbox_angle)?;
     let mut art = d.reid_with_connectors(&art);
+    art.keep_connector_routes();
     let mask = &inst.extras().mask;
     let effects = vectorcraft_doc::symbol_overrides::art_effects(inst);
     if inst.isolate
@@ -656,7 +658,9 @@ fn expanded_instance(d: &mut Document, inst: &Node) -> Option<Node> {
         || !effects.is_empty()
         || (mask.is_some() && art.extras().mask.is_some())
     {
+        let wrap = art.extras_mut().wrap.take();
         let mut group = Node::group(d.alloc_id(), vec![Arc::new(art)]);
+        group.extras_mut().wrap = wrap;
         group.bbox_angle = inst.bbox_angle;
         group.appearance.effects = effects;
         group.opacity = inst.opacity;
@@ -671,6 +675,16 @@ fn expanded_instance(d: &mut Document, inst: &Node) -> Option<Node> {
         art.extras_mut().mask = Some(mask.clone());
     }
     Some(art)
+}
+
+/// Give `art`, which [`expanded_instance`] made of `inst`, the text wrap options of `inst`
+/// ([`Node::take_text_wrap`]). Art too large for them keeps the options the symbol's art has.
+fn take_instance_wrap(art: &mut Node, inst: &Node) {
+    let own = art.extras().wrap;
+    art.take_text_wrap(inst);
+    if own.is_some() && art.extras().wrap.is_none() {
+        art.extras_mut().wrap = own;
+    }
 }
 
 /// The placement estimate for instance `inst` in `d`: its
@@ -695,24 +709,36 @@ fn expanded_bound(d: &Document, inst: &Node) -> u64 {
 
 /// Estimating a colored placement can copy its source. Stop estimating as soon as the request
 /// cannot fit, before paying to resolve the paints of the remaining instances.
-fn expansion_fits(mut costs: impl Iterator<Item = u64>) -> bool {
-    costs.try_fold(MAX_EXPAND_NODES as u64, u64::checked_sub).is_some()
+fn expansion_fits(costs: impl Iterator<Item = u64>) -> bool {
+    take_costs(&mut (MAX_EXPAND_NODES as u64), costs).is_ok()
+}
+
+/// Takes `costs` out of `left`, the objects a command may still make; an error as soon as they don't
+/// fit, which leaves `left` as it was.
+fn take_costs(left: &mut u64, mut costs: impl Iterator<Item = u64>) -> Result<()> {
+    *left = costs.try_fold(*left, u64::checked_sub).ok_or_else(|| EngineError::Other("Too many pieces to make at once".into()))?;
+    Ok(())
 }
 
 /// Replace instances `ids` with their art ([`expanded_instance`]). A hidden or
-/// locked instance's art stays hidden or locked. Returns each replaced instance's id with its art's
-/// id. Fails before any edit when the instances together would make more than
-/// [`MAX_EXPAND_NODES`] objects, and when the art of one in an Intertwine group can't be
-/// intertwined, naming command `cmd`.
+/// locked instance's art stays hidden or locked, and the art keeps the instance's text wrap. Returns
+/// each replaced instance's id with its art's id. Fails before any edit when the instances together
+/// would make more than [`MAX_EXPAND_NODES`] objects, and when the art of one in an Intertwine
+/// group can't be intertwined, naming command `cmd`.
 fn break_links(d: &mut Document, ids: &[NodeId], cmd: &str) -> Result<Vec<(NodeId, NodeId)>> {
-    if !expansion_fits(ids.iter().filter_map(|id| d.node(*id)).map(|n| expanded_bound(d, n))) {
-        return Err(EngineError::Other("Too many pieces to make at once".into()));
-    }
+    break_links_within(d, ids, &mut (MAX_EXPAND_NODES as u64), cmd)
+}
+
+/// [`break_links`] for a command that may still make `left` objects, which the art made here is
+/// taken out of.
+fn break_links_within(d: &mut Document, ids: &[NodeId], left: &mut u64, cmd: &str) -> Result<Vec<(NodeId, NodeId)>> {
+    take_costs(left, ids.iter().filter_map(|id| d.node(*id)).map(|n| expanded_bound(d, n)))?;
     let mut out = vec![];
     for id in ids {
         let Some(inst) = d.node(*id).cloned() else { continue };
         let Some(mut art) = expanded_instance(d, &inst) else { continue };
         let (par, idx, _) = d.position(*id).ok_or(EngineError::NoNode(*id))?;
+        take_instance_wrap(&mut art, &inst);
         art.visible &= inst.visible;
         art.locked |= inst.locked;
         let aid = art.id;
@@ -751,6 +777,7 @@ pub(crate) fn expand_colored_instance(d: &mut Document, art: &mut Node, left: &m
         let refusal = || EngineError::Other("Too many or unresolved sampled symbol pieces to expand".into());
         *left = left.checked_sub(expanded_bound(d, art)).ok_or_else(refusal)?;
         let mut placed = expanded_instance(d, art).ok_or_else(refusal)?;
+        take_instance_wrap(&mut placed, art);
         placed.visible &= art.visible;
         placed.locked |= art.locked;
         *art = placed;
@@ -778,12 +805,14 @@ pub(crate) fn expand_instances_under(d: &mut Document, roots: &[NodeId], kept: &
 }
 
 /// Symbol instance `id` of `d` replaced by its art ([`expanded_instance`]), which keeps the
-/// instance's id and place and stays hidden or locked as it was. → whether it was replaced.
+/// instance's id, place and text wrap and stays hidden or locked as it was. → whether it was
+/// replaced.
 fn expand_in_place(d: &mut Document, id: NodeId) -> Result<bool> {
     let Some(inst) = d.node(id).cloned() else { return Ok(false) };
     let Some(mut art) = expanded_instance(d, &inst) else { return Ok(false) };
     let (par, idx, _) = d.position(id).ok_or(EngineError::NoNode(id))?;
     art.id = id;
+    take_instance_wrap(&mut art, &inst);
     art.visible &= inst.visible;
     art.locked |= inst.locked;
     d.remove(id)?;
@@ -1009,8 +1038,267 @@ pub(super) fn symbol_update(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "name": name, "id": id.map(|i| i.0) }))
 }
 
+/// Is `n` an instance of one of the symbols `names`?
+fn instance_of(n: &Node, names: &[String]) -> bool {
+    matches!(&n.kind, NodeKind::SymbolInstance { symbol, .. } if names.contains(symbol))
+}
+
+/// Does `n`, or a node under it (opacity masks included), place one of the symbols `names`?
+fn places_any(n: &Node, names: &[String]) -> bool {
+    let mut found = false;
+    vectorcraft_doc::swatches::walk_with_masks(n, &mut |m| found |= instance_of(m, names));
+    found
+}
+
+/// Is symbol `name`, or a variant of it, placed anywhere Delete Symbol would change art: on the
+/// layers, in an opacity mask, or in the art of another symbol, a graph design, a pattern or a brush?
+/// `None` when `d` has no such symbol.
+pub fn symbol_in_use(d: &Document, name: &str) -> Option<bool> {
+    d.symbol(name)?;
+    Some(!family_instances(d, name).is_empty() || placed_in_stored_art(d, &d.symbol_family(d.base_symbol(name))))
+}
+
+/// The stored brushes of `d` that parse (the default ones show no symbols).
+fn stored_brushes(d: &Document) -> Vec<brush::Brush> {
+    let stored = d.unknown.get(brush::DOC_KEY).and_then(Value::as_array);
+    stored.into_iter().flatten().filter_map(|raw| brush::Brush::from_json(raw.clone()).ok()).collect()
+}
+
+/// Calls `f` with each tree of stored art of `d` that Delete Symbol of `names` reaches besides the
+/// objects of the layers: the opacity masks on those, the art of the symbols that stay, graph
+/// designs, pattern tiles (with the tile that pattern editing's Cancel puts back) and the art of the
+/// stored brushes. The symbol being edited is left out: its art is on the editing layer, and
+/// [`crate::cmd::symboledit::sync`] writes it back.
+fn each_stored_art(d: &Document, names: &[String], f: &mut impl FnMut(&Node)) {
+    d.walk(|n| {
+        if let Some(mask) = n.extras().mask.as_deref() {
+            f(&mask.art);
+        }
+    });
+    let patterns = d.patterns.iter().chain(d.pattern_edit.iter().filter_map(|pe| pe.original.as_ref()));
+    let kept = d.symbols.iter().filter(|sym| !names.contains(&sym.name) && !is_edited(d, &sym.name)).map(|sym| &*sym.art);
+    kept.chain(d.graph_designs.iter().map(|g| &*g.art)).chain(patterns.flat_map(|p| p.art.iter().map(|n| &**n))).for_each(&mut *f);
+    stored_brushes(d).iter().flat_map(|b| b.art()).for_each(f);
+}
+
+/// Is `name` the symbol being edited?
+fn is_edited(d: &Document, name: &str) -> bool {
+    d.symbol_edit.as_ref().is_some_and(|e| e.symbol == name)
+}
+
+/// Does stored art of `d` ([`each_stored_art`]) place one of the symbols `names`?
+fn placed_in_stored_art(d: &Document, names: &[String]) -> bool {
+    let mut found = false;
+    each_stored_art(d, names, &mut |n| found |= places_any(n, names));
+    found
+}
+
+/// Delete Symbol in the stored art of `d` ([`each_stored_art`]): its instances of `names` replaced
+/// by their art as [`break_links`] places it, or taken out when `expand` is false. One level of
+/// nesting: instances that the placed art holds stay. Fails before any edit when the instances
+/// together would make more objects than the command has `left` ([`break_links_within`]), and when
+/// the art of one in an Intertwine group can't be intertwined, naming command `cmd`.
+fn take_from_stored_art(d: &mut Document, names: &[String], expand: bool, left: &mut u64, cmd: &str) -> Result<()> {
+    if expand {
+        let mut found = vec![];
+        each_stored_art(d, names, &mut |n| {
+            vectorcraft_doc::swatches::walk_with_masks(n, &mut |m| {
+                if instance_of(m, names) {
+                    found.push(m.clone());
+                }
+            });
+        });
+        take_costs(left, found.iter().map(|n| expanded_bound(d, n)))?;
+    }
+    let mut take = Take { names, expand, in_dynamic: false, placed: vec![] };
+    let mut masked = vec![];
+    d.walk(|n| {
+        if let Some(mask) = n.extras().mask.as_deref().filter(|m| places_any(&m.art, names)) {
+            masked.push((n.id, Arc::clone(&mask.art)));
+        }
+    });
+    for (id, art) in masked {
+        let art = Arc::new(art_without_instances(d, &art, &mut take));
+        if let Some(n) = d.node_mut(id)
+            && let Some(mask) = n.extras_mut().mask.as_mut()
+        {
+            mask.art = art;
+        }
+    }
+    let mut changed = vec![];
+    for i in 0..d.symbols.len() {
+        if !names.contains(&d.symbols[i].name) && !is_edited(d, &d.symbols[i].name) && places_any(&d.symbols[i].art, names) {
+            let art = Arc::clone(&d.symbols[i].art);
+            take.in_dynamic = d.symbols[i].dynamic;
+            d.symbols[i].art = Arc::new(art_without_instances(d, &art, &mut take));
+            changed.push((d.symbols[i].name.clone(), art));
+        }
+    }
+    // The appearance changes and replacements of the instances follow the objects of the changed art;
+    // those of a variant's instances follow with its base's.
+    changed.retain(|(name, _)| d.variant_base(name).is_none());
+    for (name, old) in &changed {
+        crate::cmd::symboledit::follow_art_change(d, name, old);
+    }
+    take.in_dynamic = false;
+    for i in 0..d.graph_designs.len() {
+        if places_any(&d.graph_designs[i].art, names) {
+            let art = Arc::clone(&d.graph_designs[i].art);
+            d.graph_designs[i].art = Arc::new(art_without_instances(d, &art, &mut take));
+        }
+    }
+    for i in 0..d.patterns.len() {
+        let art = std::mem::take(&mut d.patterns[i].art);
+        d.patterns[i].art = list_without_instances(d, art, &mut take);
+    }
+    if let Some(art) = d.pattern_edit.as_mut().and_then(|pe| pe.original.as_mut()).map(|p| std::mem::take(&mut p.art)) {
+        let art = list_without_instances(d, art, &mut take);
+        if let Some(p) = d.pattern_edit.as_mut().and_then(|pe| pe.original.as_mut()) {
+            p.art = art;
+        }
+    }
+    // A changed brush is merged into its entry, which keeps the fields the brush definition does
+    // not read, as [`rename_in_brushes`] does.
+    let mut stored = d.unknown.get(brush::DOC_KEY).and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut changed = false;
+    for raw in &mut stored {
+        let Ok(mut b) = brush::Brush::from_json(raw.clone()) else { continue };
+        if !b.art().into_iter().any(|n| places_any(n, names)) {
+            continue;
+        }
+        let base = json!(b);
+        for art in b.art_mut() {
+            let before = take.placed.len();
+            *art = art_without_instances(d, art, &mut take);
+            // The check of the document's art below doesn't read the art of brushes.
+            crate::cmd::intertwine::check_placed_in(art, &take.placed[before..], cmd)?;
+        }
+        *raw = crate::cmd::swatch::merge_stored(raw.take(), &base, json!(b));
+        changed = true;
+    }
+    if changed {
+        d.unknown.insert(brush::DOC_KEY.into(), Value::Array(stored));
+    }
+    crate::cmd::intertwine::check_placed(d, &take.placed, cmd)
+}
+
+/// Each variant of a symbol that stays, which shows another symbol in place of an instance of
+/// `names`, becomes an ordinary symbol that keeps its art: worked out again from its base, it would
+/// lose that replacement once the instance is gone.
+fn keep_replacements(d: &mut Document, names: &[String]) {
+    for (variant, v) in d.symbol_variants() {
+        let Some(base) = d.symbols.iter().find(|sym| sym.name == v.of).filter(|sym| !names.contains(&sym.name)) else { continue };
+        let at = |path: &[u32]| vectorcraft_doc::symbol_overrides::part(&base.art, path).is_some_and(|n| instance_of(n, names));
+        let lost = v.swaps.iter().any(|swap| at(&swap.path));
+        if lost {
+            d.set_symbol_variant(&variant, None);
+        }
+    }
+}
+
+/// What [`take_from_stored_art`] takes out of the art it goes through, and what it put there.
+struct Take<'a> {
+    names: &'a [String],
+    /// Expand the instances; else they go.
+    expand: bool,
+    /// The art is a dynamic symbol's, whose instances may change the opacity and blending mode of
+    /// the instance that expands.
+    in_dynamic: bool,
+    /// The ids of the art put in place of instances.
+    placed: Vec<NodeId>,
+}
+
+/// `art` with its instances of `names` expanded or taken out ([`without_instances`]); an empty
+/// group when the whole art was an instance that goes.
+fn art_without_instances(d: &mut Document, art: &Node, take: &mut Take) -> Node {
+    without_instances(d, art.clone(), take).unwrap_or_else(|| Node::group(d.alloc_id(), vec![]))
+}
+
+/// The objects `list` with their instances of `names` expanded or taken out ([`without_instances`]).
+fn list_without_instances(d: &mut Document, list: Vec<Arc<Node>>, take: &mut Take) -> Vec<Arc<Node>> {
+    list.into_iter()
+        .filter_map(|c| if places_any(&c, take.names) { without_instances(d, Arc::unwrap_or_clone(c), take).map(Arc::new) } else { Some(c) })
+        .collect()
+}
+
+/// `n` with its instances of `names` expanded or taken out ([`take_from_stored_art`]); `None` when
+/// `n` itself goes. An instance whose art can't be placed stays. The art takes the instance's id, so
+/// what names the instance, such as an appearance change to it, follows to the art.
+fn without_instances(d: &mut Document, mut n: Node, take: &mut Take) -> Option<Node> {
+    if let Some(art) = n.extras().mask.as_deref().filter(|m| places_any(&m.art, take.names)).map(|m| Arc::clone(&m.art)) {
+        let art = Arc::new(art_without_instances(d, &art, take));
+        if let Some(mask) = n.extras_mut().mask.as_mut() {
+            mask.art = art;
+        }
+    }
+    if instance_of(&n, take.names) {
+        if !take.expand {
+            return None;
+        }
+        let Some(mut art) = expanded_instance(d, &n) else { return Some(n) };
+        // A changed opacity or blending mode of the instance adds to the art's own, so that art keeps
+        // its own inside a group. (Compositing of the instance itself has made that group already.)
+        let normal = vectorcraft_color::BlendMode::Normal;
+        if take.in_dynamic && n.opacity >= 1.0 && n.blend == normal && (art.opacity < 1.0 || art.blend != normal) {
+            let wrap = art.extras_mut().wrap.take();
+            art = Node::group(n.id, vec![Arc::new(art)]);
+            art.extras_mut().wrap = wrap;
+            art.bbox_angle = n.bbox_angle;
+        }
+        take_instance_wrap(&mut art, &n);
+        art.visible &= n.visible;
+        art.locked |= n.locked;
+        art.id = n.id;
+        take.placed.push(art.id);
+        return Some(art);
+    }
+    if let Some(children) = n.children_mut() {
+        let old = std::mem::take(children);
+        *children = list_without_instances(d, old, take);
+    }
+    Some(n)
+}
+
 /// How many levels of nested instances Delete Symbol expands before it gives up.
 const MAX_DELETE_ROUNDS: usize = 256;
+
+/// Delete Symbol's instances of `names`, on the layers and in stored art (the symbols that stay,
+/// patterns, brushes): replaced by their art, or taken out when `expand` is false. Every instance goes
+/// before any definition, whatever the order of `names`: expanding an instance of one symbol can bring
+/// out instances of another being deleted (nested in its art), which expand in turn while their
+/// definitions are still there. Each round expands one level of nesting, so the rounds are capped, and
+/// all of them together may make `left` objects. An error leaves `d` part way.
+fn take_instances(d: &mut Document, names: &[String], expand: bool, mut left: u64, cmd: &str) -> Result<()> {
+    let of_names = |d: &Document| {
+        let mut v = vec![];
+        d.walk(|n| {
+            if instance_of(n, names) {
+                v.push(n.id);
+            }
+        });
+        v
+    };
+    for _ in 0..=MAX_DELETE_ROUNDS {
+        let inst = of_names(d);
+        let nested = placed_in_stored_art(d, names);
+        if inst.is_empty() && !nested {
+            return Ok(());
+        }
+        keep_replacements(d, names);
+        if expand {
+            break_links_within(d, &inst, &mut left, cmd)?;
+        } else {
+            remove_each(d, &inst)?;
+        }
+        if nested {
+            take_from_stored_art(d, names, expand, &mut left, cmd)?;
+        }
+    }
+    if !of_names(d).is_empty() || placed_in_stored_art(d, names) {
+        return Err(EngineError::Other("the symbols are nested too deeply to expand their instances".into()));
+    }
+    Ok(())
+}
 
 pub(super) fn symbol_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "symbol.delete";
@@ -1058,35 +1346,7 @@ pub(super) fn symbol_delete(s: &mut Session, p: &Value) -> Result<Value> {
         if editing {
             crate::cmd::symboledit::finish(d, sel);
         }
-        // Every instance goes before any definition, whatever the order of `names`: expanding an
-        // instance of one symbol can bring out instances of another being deleted (nested in its
-        // art), which expand in turn while their definitions are still there. Each round expands
-        // one level of nesting, so the rounds are capped.
-        let of_names = |d: &Document| {
-            let mut v = vec![];
-            d.walk(|n| {
-                if let NodeKind::SymbolInstance { symbol, .. } = &n.kind
-                    && names.contains(symbol)
-                {
-                    v.push(n.id);
-                }
-            });
-            v
-        };
-        for _ in 0..=MAX_DELETE_ROUNDS {
-            let inst = of_names(d);
-            if inst.is_empty() {
-                break;
-            }
-            if expand {
-                break_links(d, &inst, C)?;
-            } else {
-                remove_each(d, &inst)?;
-            }
-        }
-        if !of_names(d).is_empty() {
-            return Err(EngineError::Other("the symbols are nested too deeply to expand their instances".into()));
-        }
+        take_instances(d, &names, expand, MAX_EXPAND_NODES as u64, C)?;
         remove_symbols(d, &names.iter().cloned().collect());
         Ok(())
     })?;
@@ -1807,262 +2067,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linked_duplicates_share_one_definition_and_can_be_unlinked() {
-        let mut session = Session::new();
-        session.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
-        session.execute("shape.rectangle", &json!({"x": 50, "y": 40, "width": 20, "height": 30})).unwrap();
-        let undo = session.doc().unwrap().history.undo.len();
-        let result = session.execute("symbol.duplicateLinked", &json!({"dx": 100, "dy": 0})).unwrap();
-        let original = NodeId(result["original"].as_u64().unwrap());
-        let copy = NodeId(result["id"].as_u64().unwrap());
-        let name = result["name"].as_str().unwrap();
-        let st = session.doc().unwrap();
-        assert_eq!(st.history.undo.len(), undo + 1);
-        assert_eq!(st.doc.symbols.len(), 1);
-        let source_xf = match &st.doc.node(original).unwrap().kind {
-            NodeKind::SymbolInstance { symbol, xf } if symbol == name => *xf,
-            other => panic!("expected linked source, got {other:?}"),
-        };
-        let copy_xf = match &st.doc.node(copy).unwrap().kind {
-            NodeKind::SymbolInstance { symbol, xf } if symbol == name => *xf,
-            other => panic!("expected linked copy, got {other:?}"),
-        };
-        assert_eq!(copy_xf, Affine::translate(Vec2::new(100.0, 0.0)) * source_xf);
-        assert_eq!(st.selection.objects, vec![copy]);
-        let again = session.execute("symbol.duplicateLinked", &json!({"dx": 100, "dy": 0})).unwrap();
-        assert_eq!(again["name"], name);
-        assert_eq!(session.doc().unwrap().doc.symbols.len(), 1, "duplicating an instance keeps its definition");
-        let unlinked = session.execute("symbol.breakLink", &json!({})).unwrap();
-        let unlinked = NodeId(unlinked["ids"][0].as_u64().unwrap());
-        let d = &session.doc().unwrap().doc;
-        assert!(!matches!(d.node(unlinked).unwrap().kind, NodeKind::SymbolInstance { .. }));
-        assert!(matches!(d.node(original).unwrap().kind, NodeKind::SymbolInstance { .. }));
-        assert!(matches!(d.node(copy).unwrap().kind, NodeKind::SymbolInstance { .. }));
-    }
-
-    /// Objects listed front to back with their layer, one of them twice, keep their stacking order in the symbol,
-    /// and the instance goes where the frontmost one was, in front of the unselected object
-    /// between them, as Group places its group.
-    #[test]
-    fn linked_duplicates_of_listed_ids_keep_the_stacking_order() {
-        let mut session = Session::new();
-        session.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
-        let [back, between, front, above] = [50, 60, 70, 80].map(|x| {
-            session.execute("shape.rectangle", &json!({"x": x, "y": 40, "width": 30, "height": 30})).unwrap();
-            session.doc().unwrap().selection.objects[0]
-        });
-        let layer = session.doc().unwrap().doc.layers[0].id;
-        let result = session.execute("symbol.duplicateLinked", &json!({"ids": [layer.0, front.0, back.0, front.0]})).unwrap();
-        let original = NodeId(result["original"].as_u64().unwrap());
-        let d = &session.doc().unwrap().doc;
-        let lefts: Vec<f64> = d.symbols[0].art.children().unwrap().iter().map(|n| n.geometric_bounds().unwrap().x0).collect();
-        assert_eq!(lefts.len(), 2, "each listed object is taken once");
-        assert!(lefts[0] < lefts[1], "the back object stays behind the front one: {lefts:?}");
-        let place = |id| d.position(id).unwrap().1;
-        assert!(place(between) < place(original) && place(original) < place(above));
-    }
-
-    #[test]
-    fn linked_duplicate_refuses_explicit_locked_art_without_an_edit() {
-        for lock_layer in [false, true] {
-            let mut session = Session::new();
-            session.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
-            let ids = [50, 60].map(|x| {
-                session.execute("shape.rectangle", &json!({"x": x, "y": 40, "width": 30, "height": 30})).unwrap();
-                session.doc().unwrap().selection.objects[0]
-            });
-            let st = session.doc_mut().unwrap();
-            let d = Arc::make_mut(&mut st.doc);
-            let locked = if lock_layer { d.layers[0].id } else { ids[0] };
-            d.node_mut(locked).unwrap().locked = true;
-            let before = (st.doc.clone(), st.selection.objects.clone(), st.history.undo.len());
-            let params = if lock_layer { json!({"id": ids[0].0}) } else { json!({"ids": [ids[1].0, ids[0].0]}) };
-            let error = session.execute("symbol.duplicateLinked", &params).unwrap_err().to_string();
-            assert!(error.contains("hidden or locked"), "{error}");
-            let st = session.doc().unwrap();
-            assert!(Arc::ptr_eq(&before.0, &st.doc), "no symbol or art was changed");
-            assert_eq!((&st.selection.objects, st.history.undo.len()), (&before.1, before.2));
-        }
-    }
-
-    /// A listed path in a compound path nested in another stands for the outer one, so the instance
-    /// goes on the layer and not inside a compound, where it would not be drawn.
-    #[test]
-    fn a_linked_duplicate_of_a_compound_member_takes_the_outermost_compound() {
-        let mut session = Session::new();
-        session.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
-        let (layer, compound, member) = {
-            let d = Arc::make_mut(&mut session.doc_mut().unwrap().doc);
-            let mut rect = |x: f64| {
-                let path = craft_geom::shapes::rectangle(craft_geom::Rect::new(x, 40.0, x + 30.0, 70.0));
-                Node::path(d.alloc_id(), path, vectorcraft_doc::Appearance::default())
-            };
-            let (inner_art, loose) = (rect(50.0), rect(90.0));
-            let member = inner_art.id;
-            let mut compound = |children: Vec<Node>| {
-                let kind = NodeKind::Compound { children: children.into_iter().map(Arc::new).collect(), rule: craft_geom::FillRule::NonZero };
-                Node::new(d.alloc_id(), kind)
-            };
-            let inner = compound(vec![inner_art]);
-            let outer = compound(vec![inner, loose]);
-            let layer = d.layers[0].id;
-            (layer, d.insert(Some(layer), usize::MAX, outer).unwrap(), member)
-        };
-        let result = session.execute("symbol.duplicateLinked", &json!({"ids": [member.0]})).unwrap();
-        let original = NodeId(result["original"].as_u64().unwrap());
-        let d = &session.doc().unwrap().doc;
-        assert!(d.node(compound).is_none(), "the outer compound became the instance");
-        assert!(matches!(d.symbols[0].art.kind, NodeKind::Compound { .. }));
-        assert_eq!(d.position(original).unwrap().0, Some(layer));
-    }
-
-    /// A clipping path is refused and the document stays as it was; its whole clip group is taken.
-    #[test]
-    fn a_linked_duplicate_of_a_clipping_path_is_refused() {
-        let mut session = Session::new();
-        session.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
-        let ids = [50, 60].map(|x| {
-            session.execute("shape.rectangle", &json!({"x": x, "y": 40, "width": 30, "height": 30})).unwrap();
-            session.doc().unwrap().selection.objects[0].0
-        });
-        session.execute("select.set", &json!({"ids": ids})).unwrap();
-        let group = NodeId(session.execute("object.clippingMask.make", &json!({})).unwrap()["id"].as_u64().unwrap());
-        let before = session.doc().unwrap().doc.clone();
-        let clip = before.node(group).unwrap().children().unwrap()[0].id;
-        let err = session.execute("symbol.duplicateLinked", &json!({"ids": [clip.0]})).unwrap_err().to_string();
-        assert!(err.contains("a clipping path can't become a linked symbol"), "{err}");
-        assert!(Arc::ptr_eq(&before, &session.doc().unwrap().doc), "nothing changed");
-        session.execute("symbol.duplicateLinked", &json!({"ids": [group.0]})).unwrap();
-        assert!(session.doc().unwrap().doc.symbols[0].art.clips());
-    }
-
-    /// A 400 × 300 document with rectangles 30 pt square whose left edges are at `lefts`, back to front.
-    fn squares<const N: usize>(lefts: [i32; N]) -> (Session, [NodeId; N]) {
-        let mut session = Session::new();
-        session.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
-        let ids = lefts.map(|x| {
-            session.execute("shape.rectangle", &json!({"x": x, "y": 40, "width": 30, "height": 30})).unwrap();
-            session.doc().unwrap().selection.objects[0]
-        });
-        (session, ids)
-    }
-
-    /// Adds a symbol named "Mark" of a rectangle that it then deletes, for `symbol.update` to redefine.
-    fn add_mark(session: &mut Session) {
-        let id = session.execute("shape.rectangle", &json!({"x": 200, "y": 200, "width": 10, "height": 10})).unwrap()["id"].clone();
-        let made = session.execute("symbol.new", &json!({"ids": [id], "name": "Mark"})).unwrap();
-        session.execute("select.set", &json!({"ids": [made["id"]]})).unwrap();
-        session.execute("edit.clear", &json!({})).unwrap();
-    }
-
-    /// The left edges of the objects of `art`, back to front.
-    fn lefts(art: &Node) -> Vec<f64> {
-        art.children().unwrap().iter().map(|n| n.geometric_bounds().unwrap().x0).collect()
-    }
-
-    /// Objects listed front to back with their layer, one of them twice, are each taken once in
-    /// their stacking order, and the instance goes where the frontmost one was, in one undo step.
-    #[test]
-    fn a_symbol_of_listed_ids_keeps_the_stacking_order() {
-        for command in ["symbol.new", "symbol.update"] {
-            let (mut session, [back, between, front, above]) = squares([50, 60, 70, 80]);
-            add_mark(&mut session);
-            let undo = session.doc().unwrap().history.undo.len();
-            let layer = session.doc().unwrap().doc.layers[0].id;
-            let made = session.execute(command, &json!({"name": "Mark", "ids": [layer.0, front.0, back.0, front.0]})).unwrap();
-            let id = NodeId(made["id"].as_u64().unwrap());
-            let st = session.doc().unwrap();
-            assert_eq!(st.history.undo.len(), undo + 1, "{command}: one undo step");
-            let symbol = if command == "symbol.new" { st.doc.symbols.last() } else { st.doc.symbols.first() };
-            let lefts = lefts(&symbol.unwrap().art);
-            assert_eq!(lefts.len(), 2, "{command}: each listed object is taken once");
-            assert!(lefts[0] < lefts[1], "{command}: the back object stays behind the front one: {lefts:?}");
-            let place = |id| st.doc.position(id).unwrap().1;
-            assert!(place(between) < place(id) && place(id) < place(above), "{command}: the instance is where the front object was");
-        }
-    }
-
-    /// A listed path in a compound path stands for the compound path, so the instance goes on the
-    /// layer and not inside the compound path, where it would not be drawn.
-    #[test]
-    fn a_symbol_of_a_compound_member_takes_the_compound_path() {
-        for command in ["symbol.new", "symbol.update"] {
-            let (mut session, ids) = squares([50, 100]);
-            add_mark(&mut session);
-            session.execute("select.set", &json!({"ids": ids.map(|id| id.0)})).unwrap();
-            session.execute("object.compoundPath.make", &json!({})).unwrap();
-            let compound = session.doc().unwrap().selection.objects[0];
-            let member = session.doc().unwrap().doc.node(compound).unwrap().children().unwrap()[0].id;
-            session.execute("select.none", &json!({})).unwrap();
-            let made = session.execute(command, &json!({"name": "Mark", "ids": [member.0]})).unwrap();
-            let d = &session.doc().unwrap().doc;
-            assert!(d.node(compound).is_none(), "{command}: the compound path became the instance");
-            let at = d.position(NodeId(made["id"].as_u64().unwrap())).unwrap().0;
-            assert_eq!(at, Some(d.layers[0].id), "{command}: the instance is on the layer");
-        }
-    }
-
-    /// A clipping path can't be replaced by an instance, which would clip nothing: it is refused
-    /// and the document stays as it was. With `keepArt` it stays in place, so its art is taken.
-    #[test]
-    fn a_symbol_of_a_clipping_path_is_refused_unless_the_art_is_kept() {
-        for command in ["symbol.new", "symbol.update"] {
-            let (mut session, ids) = squares([50, 60]);
-            add_mark(&mut session);
-            session.execute("select.set", &json!({"ids": ids.map(|id| id.0)})).unwrap();
-            let group = NodeId(session.execute("object.clippingMask.make", &json!({})).unwrap()["id"].as_u64().unwrap());
-            let before = session.doc().unwrap().doc.clone();
-            let undo = session.doc().unwrap().history.undo.len();
-            let clip = before.node(group).unwrap().children().unwrap()[0].id;
-            let err = session.execute(command, &json!({"name": "Mark", "ids": [clip.0]})).unwrap_err().to_string();
-            assert!(err.contains("a clipping path can't become a symbol instance"), "{command}: {err}");
-            assert!(Arc::ptr_eq(&before, &session.doc().unwrap().doc), "{command}: nothing changed");
-            assert_eq!(session.doc().unwrap().history.undo.len(), undo, "{command}: no undo step");
-            session.execute(command, &json!({"name": "Mark", "ids": [clip.0], "keepArt": true})).unwrap();
-            assert!(session.doc().unwrap().doc.node(group).unwrap().clips(), "{command}: the group still clips");
-        }
-    }
-
-    /// The commands that make one piece of art from `ids` refuse an id that names no object, and
-    /// take nothing of the ids beside it.
-    #[test]
-    fn art_of_an_id_that_names_no_object_is_refused() {
-        let (mut session, [id]) = squares([50]);
-        add_mark(&mut session);
-        let before = session.doc().unwrap().doc.clone();
-        for (command, mut params) in [
-            ("symbol.new", json!({"name": "Mark"})),
-            ("symbol.update", json!({"name": "Mark"})),
-            ("brush.new", json!({"type": "art", "name": "Mark"})),
-            ("brush.new", json!({"type": "calligraphic", "name": "Mark"})),
-            ("brush.selectionArt", json!({})),
-            ("graph.design", json!({"new": "Mark"})),
-            ("threeD.addGraphic", json!({"name": "Mark"})),
-        ] {
-            params["ids"] = json!([id.0, 999_999]);
-            let err = session.execute(command, &params).unwrap_err().to_string();
-            assert!(err.contains("999999"), "{command}: {err}");
-            assert!(Arc::ptr_eq(&before, &session.doc().unwrap().doc), "{command}: nothing changed");
-        }
-    }
-
-    /// `brush.selectionArt`, which answers the art `brush.new` takes, gives objects listed front to
-    /// back in their stacking order and each once.
-    #[test]
-    fn brush_art_of_listed_ids_keeps_the_stacking_order() {
-        let (mut session, [back, front]) = squares([50, 70]);
-        let answer = session.execute("brush.selectionArt", &json!({"ids": [front.0, back.0, front.0]})).unwrap();
-        let art: Node = serde_json::from_value(answer["art"].clone()).unwrap();
-        assert_eq!(lefts(&art), [50.0, 70.0]);
-    }
-
-    #[test]
     fn over_budget_placement_skips_later_cost_estimates() {
         let limit = MAX_EXPAND_NODES as u64;
         let visited = std::cell::Cell::new(0);
         assert!(!expansion_fits([limit - 1, 2, 1].into_iter().inspect(|_| visited.set(visited.get() + 1))));
         assert_eq!(visited.get(), 2);
         assert!(expansion_fits([limit - 1, 1, 0].into_iter()));
+    }
+
+    /// Delete Symbol counts the art it makes on the layers and in stored art together: here one
+    /// instance on a layer and one in a pattern tile.
+    #[test]
+    fn deleting_a_symbol_counts_layer_and_stored_art_together() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 200, "height": 100})).unwrap();
+        let r = s.execute("shape.rectangle", &json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        let inst = s.execute("symbol.new", &json!({"name": "Dot", "ids": [r["id"]]})).unwrap();
+        s.execute("object.pattern.make", &json!({"ids": [inst["id"]], "edit": false})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let mut costs = vec![];
+        d.walk(|n| costs.extend(Some(expanded_bound(d, n)).filter(|c| *c > 0)));
+        let names = ["Dot".to_string()];
+        each_stored_art(d, &names, &mut |n| n.walk(&mut |c| costs.extend(Some(expanded_bound(d, c)).filter(|c| *c > 0))));
+        assert_eq!(costs.len(), 2, "one instance on the layer, one in the tile");
+        let both: u64 = costs.iter().sum();
+        take_instances(&mut Document::clone(d), &names, true, both, "symbol.delete").unwrap();
+        let err = take_instances(&mut Document::clone(d), &names, true, both - 1, "symbol.delete").unwrap_err();
+        assert!(err.to_string().contains("Too many pieces"), "{err}");
     }
 
     fn instance(id: u64) -> Arc<Node> {

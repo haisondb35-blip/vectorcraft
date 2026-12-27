@@ -42,7 +42,9 @@ use vectorcraft_effects::stroke::{STROKE_OUTLINE_LOBES, with_baked_lobe_fallback
 
 pub use aci::{aci_rgb, nearest_aci};
 pub use dwg::is_dwg;
-pub use import::{DxfInfo, ImportOptions, Imported, MAX_XREF_LOOKUPS, MAX_XREF_NAME, Xref, XrefFile, Xrefs, import, import_with, info, is_dxf};
+pub use import::{
+    DxfInfo, ImportOptions, Imported, MAX_XREF_LOOKUPS, MAX_XREF_NAME, Xref, XrefFile, Xrefs, import, import_or_fitted, import_with, info, is_dxf,
+};
 
 /// How deep symbols, blocks and brush art may nest in one another (deeper art is left out).
 const MAX_NEST: u32 = 8;
@@ -492,6 +494,7 @@ fn export_drawings_with(
     if drawings.is_empty() {
         return Ok(vec![]);
     }
+    let _profiles = vectorcraft_render::keep_cmyk_profiles();
     let drawn = doc.with_open_fills_hidden();
     // Where every stroke is a line, the two strokes a blend step can draw for one would be the same
     // line twice, which a machine would cut twice.

@@ -6,6 +6,7 @@ use super::{
     base64_encode, blend_css, css, fmt_num, stroke,
 };
 use std::borrow::Cow;
+use vectorcraft_doc::image_quad::max_stretch;
 use vectorcraft_doc::pattern::{MAX_TILE_DEPTH, NESTED_WARNING};
 use vectorcraft_doc::symbol_overrides::dynamic_art;
 use vectorcraft_doc::{NodeKind, PatternDef, StandIn, SymbolBoxes};
@@ -400,9 +401,16 @@ impl Writer<'_> {
         let doc = self.doc;
         let def = doc.pattern(name)?;
         let m = self.xf * xf;
+        // Tiny's clips outside strokes are as fine as the patterns around this one enlarge them: a def
+        // written for a smaller size is too coarse, unless no more can be written.
+        let stretch = if self.tiny() { self.around_stretch } else { 1.0 };
         let key = format!("{name}|{}|{:?}", self.decimals, m.as_coeffs());
         let nest = self.pattern_nest;
-        if let Some((id, nesting)) = self.patterns.get(&key).and_then(|defs| defs.iter().find(|(_, nesting)| nesting.serves(nest))) {
+        let serving = || self.patterns.get(&key).into_iter().flatten().filter(|(_, nesting, _)| nesting.serves(nest));
+        let finest = serving().max_by(|(.., a), (.., b)| a.total_cmp(b));
+        if let Some((id, nesting, _)) =
+            finest.filter(|(.., finest)| *finest >= stretch || nest >= MAX_TILE_DEPTH || serving().count() >= MAX_PATTERN_SIZES)
+        {
             self.pattern_reach = self.pattern_reach.max(nest + nesting.levels);
             let id = id.clone();
             self.warn_shared_blends(&id, true);
@@ -423,6 +431,8 @@ impl Writer<'_> {
         let saved_instance_xf = std::mem::replace(&mut self.instance_xf, Affine::IDENTITY);
         let saved_stroke_xf = std::mem::replace(&mut self.stroke_instance_xf, Affine::IDENTITY);
         let saved_stroke_space = std::mem::take(&mut self.stroke_space);
+        let around = self.around_stretch;
+        self.around_stretch *= max_stretch(m);
         let enclosing_filter = std::mem::take(&mut self.filter_context);
         let masks = std::mem::take(&mut self.masks);
         // The region of a mask that a clipping path's parts share doesn't cover the tile's art.
@@ -449,7 +459,7 @@ impl Writer<'_> {
         self.pattern_nest -= 1;
         let nesting = PatternNesting { at: nest, levels: self.pattern_reach - nest };
         self.pattern_reach = self.pattern_reach.max(reach);
-        self.patterns.entry(key).or_default().push((id.clone(), nesting));
+        self.patterns.entry(key).or_default().push((id.clone(), nesting, stretch));
         self.masks = masks;
         self.shared_masks = shared_masks;
         self.filter_context = enclosing_filter;
@@ -460,6 +470,7 @@ impl Writer<'_> {
         self.instance_xf = saved_instance_xf;
         self.stroke_instance_xf = saved_stroke_xf;
         self.stroke_space = saved_stroke_space;
+        self.around_stretch = around;
         self.depth = saved_depth;
         let head = format!(
             "<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" width=\"{}\" height=\"{}\" patternTransform=\"{}\">",
@@ -667,11 +678,12 @@ impl Writer<'_> {
     }
 
     /// The `clip-path` (inside) or `mask` (outside) attribute that keeps an aligned stroke on its
-    /// side of the shape `d`; `reach` (document space) is what the stroke covers.
-    pub(super) fn side_attr(&mut self, side: Option<StrokeAlign>, d: &str, rule: FillRule, reach: Rect) -> String {
+    /// side of `shape` (document space), whose path data is `d`; `reach` (document space) is what
+    /// the stroke covers.
+    pub(super) fn side_attr(&mut self, side: StrokeAlign, (shape, d): (&BezPath, &str), rule: FillRule, reach: Rect) -> String {
         match side {
-            None | Some(StrokeAlign::Center) => String::new(),
-            Some(StrokeAlign::Inside) => {
+            StrokeAlign::Center => String::new(),
+            StrokeAlign::Inside => {
                 let cid = self.clip_path_id();
                 let r = if rule == FillRule::EvenOdd { " clip-rule=\"evenodd\"" } else { "" };
                 self.def(1, &format!("<clipPath id=\"{cid}\">"));
@@ -679,8 +691,17 @@ impl Writer<'_> {
                 self.def(1, "</clipPath>");
                 format!(" clip-path=\"url(#{cid})\"")
             }
-            Some(StrokeAlign::Outside) if self.tiny() => {
+            StrokeAlign::Outside if self.tiny() => {
                 // No masks: clipped by everything around the shape instead.
+                let stretch = self.around_stretch * max_stretch(self.xf);
+                let (shape, exact) = stroke::even_odd_shape(shape, rule, stretch);
+                if !exact {
+                    self.warn(stroke::OUTSIDE_CLIP_INEXACT);
+                }
+                let d = match shape {
+                    Cow::Borrowed(_) => Cow::Borrowed(d),
+                    Cow::Owned(united) => Cow::Owned(self.path_d(&PathData::from_bezpath(&united), self.xf)),
+                };
                 let cid = self.clip_path_id();
                 let b = self.xf.transform_rect_bbox(reach).inflate(1.0, 1.0);
                 let (x0, y0, x1, y1) = (self.num(b.x0), self.num(b.y0), self.num(b.x1), self.num(b.y1));
@@ -689,7 +710,7 @@ impl Writer<'_> {
                 self.def(1, "</clipPath>");
                 format!(" clip-path=\"url(#{cid})\"")
             }
-            Some(StrokeAlign::Outside) => {
+            StrokeAlign::Outside => {
                 let mid = self.fresh_id("mask");
                 let b = self.xf.transform_rect_bbox(reach).inflate(1.0, 1.0);
                 let (x, y, w, h) = (self.num(b.x0), self.num(b.y0), self.num(b.width()), self.num(b.height()));
@@ -1043,16 +1064,13 @@ impl Writer<'_> {
             }
             return (0, false);
         }
-        let symbols = self.symbol_lookup.unmeasured();
-        let bounds = n.visual_bounds_with(&symbols);
+        let bounds = self.filtered_bounds(n, effects);
         // An Outer Glow's silhouette grows by a quarter of a pixel of the document's raster grid first.
         let grow = 18.0 / self.doc.raster_ppi();
         let reach: f64 =
             fx.iter().map(|f| f.outset(bounds.unwrap_or_default()) + if matches!(f, RasterFx::OuterGlow { .. }) { grow } else { 0.0 }).sum::<f64>()
                 + 2.0;
-        // The region also holds what the type in the object paints past its bounds.
-        let past = if fx.is_empty() { 0.0 } else { vectorcraft_effects::type_reach_within(&symbols, n) };
-        let region = bounds.map(|b| self.xf.transform_rect_bbox(b.inflate(past, past)).inflate(reach, reach));
+        let region = bounds.map(|b| self.xf.transform_rect_bbox(b).inflate(reach, reach));
         let mut opened = 0;
         let mut live_filter_written = false;
         // An SVG filter that is the object's last effect is written as it is ([`Self::filtered`]).
@@ -1212,6 +1230,51 @@ impl Writer<'_> {
         (opened, live_filter_written)
     }
 
+    /// The box of what the filters of `effects` run on: `n`'s visual box with the room its type needs
+    /// past it ([`vectorcraft_effects::type_reach_within`]), and all that `n` paints without them, as the
+    /// canvas measures it ([`vectorcraft_render::effect_bounds`]): the members of a group and a symbol's
+    /// art can have shadows of their own, and brush art paints past its stroke ([`Self::brush_box`]).
+    /// When `effects` are one fill's or stroke's, `n` is measured without the effects of the others too.
+    fn filtered_bounds(&self, n: &Node, effects: &[vectorcraft_doc::Effect]) -> Option<Rect> {
+        let symbols = self.symbol_lookup.unmeasured();
+        let visual = n.visual_bounds_with(&symbols);
+        if !has_raster(effects) {
+            return visual;
+        }
+        let past = vectorcraft_effects::type_reach_within(&symbols, n);
+        let visual = visual.map(|b| b.inflate(past, past));
+        let mut art = n.clone();
+        let shapes = |fx: &mut Vec<vectorcraft_doc::Effect>| fx.retain(|e| !vectorcraft_effects::is_raster(&e.id));
+        shapes(&mut art.appearance.effects);
+        if !std::ptr::eq(effects, n.appearance.effects.as_slice()) {
+            art.appearance.items.iter_mut().for_each(|i| shapes(i.effects_mut()));
+        }
+        let painted = craft_geom::union_opt(visual, vectorcraft_render::effect_bounds(&symbols, &art));
+        craft_geom::union_opt(painted, self.brush_box(&symbols, &art))
+    }
+
+    /// The box of the brush art in `n`, measured as it is drawn and spread by the raster effects of the
+    /// groups it is in. A symbol instance and a brushed object with raster effects of its own get the
+    /// room the canvas leaves for brush art instead. Of a group or layer with a clipping path only the
+    /// clipping path counts ([`vectorcraft_brush::reach_within`]).
+    fn brush_box(&self, symbols: &SymbolBoxes, n: &Node) -> Option<Rect> {
+        let brushed = vectorcraft_brush::has_brush(n);
+        let own_effects = has_raster(&n.appearance.effects) || n.appearance.items.iter().any(|i| has_raster(i.effects()));
+        if matches!(n.kind, NodeKind::SymbolInstance { .. }) || (brushed && own_effects) {
+            return vectorcraft_render::painted_bounds_with(symbols, n);
+        }
+        let own = if brushed { vectorcraft_brush::expand(self.doc, n).and_then(|art| art.visual_bounds_with(symbols)) } else { None };
+        let members = match &n.kind {
+            NodeKind::Group { children, clip: true } | NodeKind::Layer { children, clip: true, .. } => children.get(..1).unwrap_or_default(),
+            NodeKind::Compound { .. } => &[],
+            NodeKind::Repeat(r) => r.repeated(),
+            _ => n.children().map_or(&[][..], |c| &c[..]),
+        };
+        let held = members.iter().fold(own, |b, c| craft_geom::union_opt(b, self.brush_box(symbols, c)))?;
+        let line = 72.0 / self.doc.raster_ppi();
+        Some(vectorcraft_effects::raster_effects(&n.appearance.effects).iter().fold(held, |b, f| f.spread(b, line)))
+    }
+
     /// Open the group of filter `fid` on `n`. `fade` is the opacity and blend mode of `n` when this
     /// group holds them; SVG Source finds the object's opacity by the marker on it.
     fn open_filter(&mut self, n: &Node, fid: &str, fade: Option<Props>, mixes: &str) {
@@ -1233,6 +1296,9 @@ impl Writer<'_> {
         }
     }
 }
+
+/// Most times a pattern at one placement is written for the sizes SVG Tiny draws it at.
+const MAX_PATTERN_SIZES: usize = 8;
 
 /// Most pixels along a side of a linear, radial, conic or diamond gradient's image.
 const MAX_GRADIENT_PX: f64 = 4096.0;
@@ -1321,16 +1387,17 @@ fn live_svg_filter(effects: &[vectorcraft_doc::Effect]) -> Option<vectorcraft_ef
     }
 }
 
-/// The most objects that the symbol instances and live objects in one filtered object may expand to
-/// while its box is measured ([`box_with_type`]). Nesting can multiply them.
+/// The most objects that the symbol instances, live objects and inline graphics in one filtered
+/// object may expand to while its box is measured ([`box_with_type`]). Nesting can multiply them.
 const MAX_BOX_OBJECTS: usize = 65_536;
 
 /// The visual box of `n`, holding what the type in it draws past that box
 /// ([`vectorcraft_effects::type_reach_within`]): the type is measured by its glyph outlines, in
 /// the art of symbol instances and live objects too. Of a clip group or clipping layer only the
-/// clipping path counts. `left` is how many more objects symbol instances and live objects, those
-/// nested in them included, may expand to. The boxes of the first one that needs more and of all
-/// after it grow by the conservative reach instead. Type itself uses none of them.
+/// clipping path counts, and of a compound shape what its area shows; the box of one that holds a clip
+/// grows by the reach. `left` is how many more objects symbol instances, live objects and type with
+/// inline graphics, those nested in them included, may expand to. The boxes of the first one that
+/// needs more and of all after it grow by the conservative reach instead. Other type uses none of them.
 ///
 /// With `to`, the box in the space its map takes the document to, and only of the objects that hold
 /// type painting past its box. The flag in `to` says that `n` is the outlines of such an object,
@@ -1347,6 +1414,14 @@ fn box_with_type(symbols: &SymbolBoxes, n: &Node, to: Option<(Affine, bool)>, le
         };
     }
     let base = if to.is_some() { None } else { visual };
+    let united = vectorcraft_effects::united_type(symbols.document(), n, false);
+    let n: &Node = &united;
+    // The strokes of type in a clip group can join the area around it.
+    let mut clips = false;
+    n.walk_art(&mut |c| clips |= c.clips());
+    if clips && vectorcraft_effects::has_pathfinder(n) {
+        return visual.map(|b| b.inflate(reach, reach)).map(|b| to.map_or(b, |(to, _)| to.transform_rect_bbox(b)));
+    }
     let members = match &n.kind {
         NodeKind::Group { children, clip: true } | NodeKind::Layer { children, clip: true, .. } if !children.is_empty() => {
             let clip = box_with_type(symbols, &vectorcraft_effects::clipping_type(&children[0]), to, left);
@@ -1358,7 +1433,12 @@ fn box_with_type(symbols: &SymbolBoxes, n: &Node, to: Option<(Affine, bool)>, le
     if !members.is_empty() {
         return members.into_iter().fold(base, |b, c| craft_geom::union_opt(b, box_with_type(symbols, c, to, left)));
     }
-    let drawn = if matches!(&n.kind, NodeKind::SymbolInstance { .. }) || is_live(n) {
+    let shows_symbols = match &n.kind {
+        NodeKind::SymbolInstance { .. } => true,
+        NodeKind::Text(t) => t.runs.iter().filter_map(|r| r.inline.as_ref()).any(|art| symbols.symbol(&art.symbol).is_some()),
+        _ => false,
+    };
+    let drawn = if shows_symbols || is_live(n) {
         let grown = visual.map(|b| b.inflate(reach, reach)).map(|b| to.map_or(b, |(to, _)| to.transform_rect_bbox(b)));
         if *left == 0 {
             return grown;
@@ -1490,6 +1570,40 @@ mod box_with_type_tests {
             // The spikes reach past the visual box, but not as far as the reach allows for.
             assert!(measured.x1 > visual.x1, "{what}: {measured:?} in {visual:?}");
             assert_eq!(measured != grown, fits, "{what}: {measured:?}, {grown:?}");
+        }
+    }
+
+    /// The art of an inline graphic is placed only while the objects that measuring may expand to
+    /// last. Past them, the box of its type grows by the conservative reach.
+    #[test]
+    fn inline_graphics_are_placed_within_the_limit() {
+        let mut d = Document::new(300.0, 300.0);
+        let dot = |i: u64| {
+            let path = craft_geom::shapes::ellipse(Rect::new(0.0, 0.0, 10.0, 10.0));
+            Arc::new(Node::path(NodeId(10 + i), path, vectorcraft_doc::Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0)))
+        };
+        d.symbols.push(Symbol { dynamic: false, name: "Dots".into(), art: Arc::new(Node::group(NodeId(1), (0..100).map(dot).collect())) });
+        // The graphic comes before the wedge, whose spike reaches past the right side of the type.
+        let mut n = (*wedge(2, 0.0)).clone();
+        let NodeKind::Text(t) = &mut n.kind else { panic!("type") };
+        let style = t.runs[0].style.clone();
+        t.runs.insert(0, vectorcraft_doc::TextRun::inline(vectorcraft_doc::InlineArt::new("Dots"), style));
+        assert!(d.resolve_text_inline(t));
+        t.cached_bounds = Some(vectorcraft_text::layout(vectorcraft_text::FontDb::global(), t).bounds);
+
+        let symbols = d.symbol_boxes();
+        let visual = n.visual_bounds_with(&symbols).unwrap();
+        let reach = vectorcraft_effects::type_reach_within(&symbols, &n);
+        assert!(reach > 0.0);
+        let grown = visual.inflate(reach, reach);
+        for (limit, fits) in [(0, false), (100, false), (MAX_BOX_OBJECTS, true)] {
+            for to in [None, Some((Affine::IDENTITY, false))] {
+                let mut left = limit;
+                let measured = box_with_type(&symbols, &n, to, &mut left).unwrap();
+                assert!(if fits { (1..=limit - 100).contains(&left) } else { left == 0 }, "limit {limit}, {to:?}: {left} left");
+                assert!(measured.x1 > visual.x1, "limit {limit}, {to:?}: {measured:?} in {visual:?}");
+                assert_eq!(measured != grown, fits, "limit {limit}, {to:?}: {measured:?}, {grown:?}");
+            }
         }
     }
 }

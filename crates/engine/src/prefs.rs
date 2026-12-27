@@ -100,12 +100,15 @@ pub struct Prefs {
     /// General › Repeat › Preview in Radial and Mirror Repeat Options (off by default).
     /// Adds the Preview checkbox to Radial and Mirror Repeat Options.
     pub repeat_preview_radial_mirror: bool,
-    /// General › Repeat › Resize Repeater Grids by Changing the Copy Count (off by default). On,
-    /// stretching a Repeater with Grid geometry and no template (with its bounding box, turned or
-    /// not, the Scale tool or the Transform panel's W and H) resizes only its boundary: the cells
-    /// keep their size and spacing, so more or fewer copies fit, and Fixed Tile Count fits the steps
-    /// to the new boundary ([`vectorcraft_doc::Scaling::repeater_extent`]). Off, the whole Repeater
-    /// scales, copies included.
+    /// Resize Repeater Grids by Changing the Copy Count (off by default): what new Repeaters start with as their own
+    /// Resize Changes Copy Count option in the Repeater panel
+    /// ([`vectorcraft_doc::repeater::RepeaterGrid::resize_changes_count`]). The panel sets it while no Repeater is
+    /// selected. A Repeater saved before that option existed follows it until a stretch by it, or a change of the
+    /// Repeater's options or geometry, gives the Repeater an option of its own. On, stretching a
+    /// Repeater with Grid geometry and no template (with its bounding box, turned or not, the Scale tool or the
+    /// Transform panel's W and H) resizes only its boundary: the cells keep their size and spacing, so more or fewer
+    /// copies fit, and Fixed Tile Count fits the steps to the new boundary
+    /// ([`vectorcraft_doc::Scaling::repeater_extent`]). Off, the whole Repeater scales, copies included.
     pub repeater_resize_changes_count: bool,
     pub use_precise_cursors: bool,
     pub show_tool_tips: bool,
@@ -127,6 +130,9 @@ pub struct Prefs {
     pub show_contour_gradient: bool,
     pub select_same_tint_percent: bool,
     pub show_home_screen: bool,
+    /// Action Studio panel menu › Record on Start (off by default): newly opened or created
+    /// documents begin with Action Studio recording active instead of paused.
+    pub action_studio_auto_record: bool,
     /// General › New Document › Offer a Clipboard Preset Sized to Copied Art (off by default): New
     /// Document lists a Clipboard card the size of the art on the internal clipboard, opens on it,
     /// and marks the cards smaller than that art. The clipboard is read when the dialog opens.
@@ -218,6 +224,11 @@ pub struct Prefs {
     /// spectrum pick or a hex value) stores whole percents. Off, they show and take up to two decimals. Colors already
     /// in the document keep their values.
     pub whole_ink_percents: bool,
+    /// General › Show Selection Count in Control Bar (off by default; #15375). On, when two or
+    /// more objects are selected, the Control bar prefixes its object label with the selection
+    /// count in parentheses (e.g. `(2) Mixed Objects`, `(5) Polygon`), counting each group as one
+    /// object. Off, the label omits the count.
+    pub show_selection_count_in_control_bar: bool,
     /// A two-finger rotation on a Mac trackpad turns the view about the pointer once it reaches 5°.
     pub trackpad_rotate_view: bool,
     /// Space pans with pointer motion alone instead of requiring a drag, off by default.
@@ -506,6 +517,9 @@ pub struct Prefs {
     pub tool_icon_size: String,
     pub open_documents_as_tabs: bool,
     pub large_tabs: bool,
+    /// User Interface › Document Tabs › Compact Tabs. Off by default. Makes standard-size document tabs and panel tabs
+    /// shorter to save vertical space; Large Tabs keep their height.
+    pub compact_tabs: bool,
     /// User Interface › Document Tabs › Regular-Width Tab Titles. Off by default. This changes document tab titles
     /// to the semibold label face on builds that embed the condensed tab-title face.
     pub regular_width_tab_titles: bool,
@@ -574,6 +588,12 @@ pub struct Prefs {
     /// Selection as Multiple Assets… makes one asset per object whatever it says. Off by default.
     #[serde(deserialize_with = "saved_true")]
     pub export_selection_per_object: bool,
+    /// File Handling › Warn When Type Runs Over an Artboard's Edge: an export that crops to its
+    /// pages or artboards (PDF, EPS and SVG of chosen artboards, EMF, HP-GL, the raster formats)
+    /// warns about the type whose glyphs run over the edge of one, as the part past the edge isn't
+    /// drawn, naming the objects (#3784). Off by default; off, no type is measured.
+    #[serde(deserialize_with = "saved_true")]
+    pub warn_type_over_artboard_edge: bool,
     pub autosave_recovery: bool,
     pub autosave_interval: u32,
     pub recovery_folder: String,
@@ -1031,6 +1051,7 @@ impl Default for Prefs {
             show_contour_gradient: false,
             select_same_tint_percent: false,
             show_home_screen: true,
+            action_studio_auto_record: false,
             new_document_clipboard_preset: false,
             use_preview_bounds: false,
             align_optical_centers: false,
@@ -1062,6 +1083,7 @@ impl Default for Prefs {
             alt_selects_menu_bar: false,
             scrub_numeric_fields: true,
             whole_ink_percents: false,
+            show_selection_count_in_control_bar: false,
             trackpad_rotate_view: true,
             pan_with_space_without_click: false,
             hold_tool_keys: true,
@@ -1199,6 +1221,7 @@ impl Default for Prefs {
             tool_icon_size: s("regular"),
             open_documents_as_tabs: true,
             large_tabs: false,
+            compact_tabs: false,
             regular_width_tab_titles: false,
             menu_toggle_checkmarks: false,
             ui_scaling: 1.0,
@@ -1221,6 +1244,7 @@ impl Default for Prefs {
             export_as_raster_options: false,
             export_for_screens_extended: false,
             export_selection_per_object: false,
+            warn_type_over_artboard_edge: false,
             autosave_recovery: true,
             autosave_interval: 2,
             recovery_folder: String::new(),

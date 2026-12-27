@@ -28,7 +28,7 @@ use super::{
 pub(crate) use paint::{CONTROL_BOXES_MEASURED, SHAPES_CUT, SLICES_MADE, STROKES_OUTLINED, UNCACHED_DRAW_STROKES, anchors_moved, offset_between};
 
 mod images;
-pub(crate) use images::image_tint;
+pub(crate) use images::{KeptTiles, image_tint};
 mod nodes;
 #[cfg(test)]
 pub(crate) use nodes::with_wide_layer_budget;
@@ -241,6 +241,7 @@ impl Renderer {
             host_outline_images: None,
             in_warp_piece: false,
             inline_depth: 0,
+            open_symbols: Vec::new(),
             raster: vello_cpu::RasterizerSettings::default(),
             isolation: None,
             isolation_settled: false,
@@ -248,6 +249,7 @@ impl Renderer {
             outline_type: false,
             proof_art: None,
             proof_source_art: None,
+            placed_inks: None,
             proof_plates: None,
             placed_proof_art: HashMap::new(),
             mounted_proof_art: None,
@@ -255,6 +257,8 @@ impl Renderer {
             hairline: 1.0,
             stacks: None,
             stacked: None,
+            piece_clip: None,
+            kept_tiles: Vec::new(),
             stacked_page: 0,
             bilevel: HashMap::new(),
             stack_work: 0,
@@ -346,6 +350,10 @@ impl Renderer {
         let start = now();
         let drawn = open_fills_hidden(doc);
         let doc = drawn.as_deref().unwrap_or(doc);
+        // The supersampled render below makes these for itself, from the same document and options.
+        let (own, asked) = (doc, opts);
+        let inks = proof::with_placed_inks(doc, opts, &mut self.placed_inks);
+        let doc = inks.as_ref().unwrap_or(doc);
         let adjusted = proof::document_separations(doc, opts);
         let opts = adjusted.as_ref().unwrap_or(opts);
         let exact_pans = exact_pans || opts.supersample;
@@ -354,9 +362,9 @@ impl Renderer {
             if let Some(k) = Self::supersample_for(doc, view, w, h, opts) {
                 #[cfg(test)]
                 SUPERSAMPLED_BY.with(|v| v.borrow_mut().push(k));
-                let hard = RenderOptions { anti_alias: AntiAlias::None, supersample: false, ..opts.clone() };
+                let hard = RenderOptions { anti_alias: AntiAlias::None, supersample: false, ..asked.clone() };
                 let hairline = std::mem::replace(&mut self.hairline, f64::from(k));
-                let big: Rendered = self.render_as(doc, w * k, h * k, Affine::scale(f64::from(k)) * view, &hard, output, true, k, patch);
+                let big: Rendered = self.render_as(own, w * k, h * k, Affine::scale(f64::from(k)) * view, &hard, output, true, k, patch);
                 self.hairline = hairline;
                 if let FrameOutput::Sample(extra) = output {
                     let mut extra = extra.borrow_mut();
@@ -666,6 +674,7 @@ impl Renderer {
         self.stamp += 1;
         self.measuring = false;
         self.inline_depth = 0;
+        self.open_symbols.clear();
         self.ink_retry = false;
         self.bitmap_ink_pass = false;
         // Nothing is drawn offscreen yet (even if an earlier frame stopped part way).
@@ -692,6 +701,7 @@ impl Renderer {
         self.mask_art_depth = 0;
         self.masks_retried = 0;
         self.placed_frame = None;
+        self.kept_tiles.clear();
         self.stack_work = self.stack_spent;
         // Swept here because a frame can be started and never ended.
         self.sweep_blends();
@@ -755,6 +765,7 @@ impl Renderer {
     /// proofed placed art last used before frame `first`.
     fn sweep_frames(&mut self, g: u64, first: u64) {
         let recent = |stamp: u64| g.saturating_sub(stamp) <= 3;
+        self.kept_tiles.clear();
         self.placed_proof_art.retain(|_, entry| entry.stamp >= first);
         self.sweep_node_geometry(g);
         if self.strokes.len() > 1024 {
@@ -839,7 +850,7 @@ impl Renderer {
             for ab in &f.doc.artboards {
                 clip.extend(ab.rect.path_elements(0.1));
             }
-            let blends = self.children_blend(&f.doc.layers);
+            let blends = self.children_blend(f.symbols, &f.doc.layers);
             let trim = Composite { clip: Some((&clip, FillRule::NonZero)), blends, ..Default::default() };
             self.group(&mut ctx, f, trim, &mut |r, c, fr| r.draw_page(c, fr));
         } else {
@@ -889,7 +900,7 @@ impl Renderer {
             r.knockout = false;
         };
         if page_group {
-            let blends = self.children_blend(&layers);
+            let blends = self.children_blend(f.symbols, &layers);
             self.group(ctx, f, Composite { isolated: doc.page_isolate, blends, ..Default::default() }, &mut draw);
         } else {
             draw(self, ctx, f);
@@ -1315,7 +1326,9 @@ impl Renderer {
                 images: self.host_outline_images.unwrap_or(doc.setup.outline_images),
             };
             let _mode = mode.enter();
-            brush_fx::cull_bounds(&doc.symbol_boxes(), n)?
+            let symbols = doc.symbol_boxes();
+            // Fitted to its brush art, and not to the room culling leaves for it. Outline view draws none.
+            if opts.outline { brush_fx::cull_bounds(&symbols, n)? } else { crate::painted_extent_with(&symbols, n)? }
         };
         let w = size.clamp(1, MAX_CONTEXT_SIDE) as u16;
         // A 1-pixel margin on each side, unless the thumbnail is too small to keep one.

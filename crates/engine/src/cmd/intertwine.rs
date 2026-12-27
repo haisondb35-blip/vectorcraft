@@ -44,7 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Make",
             ["Object", "Intertwine"],
             None,
-            "{ids?: two or more objects (default: the selection)} put the objects in an Intertwine group and choose the Intertwine tool, which arranges its overlap areas (object.intertwine.arrange) → {id}",
+            "{ids?: two or more objects (in any order; default: the selection)} put the objects in an Intertwine group, in their stacking order, and choose the Intertwine tool, which arranges its overlap areas (object.intertwine.arrange) → {id}",
             has_selection,
             make
         ),
@@ -117,7 +117,7 @@ fn refused(d: &Document, n: &Node) -> Option<&'static str> {
 fn make(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "object.intertwine.make";
     let roots = match p.get("ids") {
-        Some(_) => super::edit::roots_of(&s.doc()?.doc, checked_ids_param(s, p, "ids", C)?),
+        Some(_) => super::edit::roots_in_paint_order(&s.doc()?.doc, &checked_ids_param(s, p, "ids", C)?),
         None => selected_roots(s)?,
     };
     if roots.len() < 2 {
@@ -393,18 +393,30 @@ pub(crate) fn check_placed(d: &Document, ids: &[NodeId], cmd: &str) -> Result<()
         return Ok(());
     }
     let mut why = None;
-    d.visit_stored(|n, _| {
-        if why.is_none() && is_intertwine(n) {
-            for member in n.children().into_iter().flatten() {
-                member.walk(&mut |c| {
-                    if why.is_none() && stored.contains(&c.id) {
-                        why = refused_member(c);
-                    }
-                });
-            }
-        }
-    });
+    d.visit_stored(|n, _| why = why.or_else(|| refused_of(n, &stored)));
     why.map_or(Ok(()), |what| Err(refusal(what)))
+}
+
+/// [`check_placed`] for art that `d` doesn't hold as objects, such as a stored brush's: an error when
+/// one of `ids` is in an Intertwine group of `art`, opacity masks included, that can't hold it.
+pub(crate) fn check_placed_in(art: &Node, ids: &[NodeId], cmd: &str) -> Result<()> {
+    let ids: HashSet<NodeId> = ids.iter().copied().collect();
+    let mut why = None;
+    vectorcraft_doc::swatches::walk_with_masks(art, &mut |n| why = why.or_else(|| refused_of(n, &ids)));
+    why.map_or(Ok(()), |what| Err(bad(cmd, format!("{what} can't be intertwined"))))
+}
+
+/// Why `n`, if it is an Intertwine group, can't hold one of `ids` that is in it.
+fn refused_of(n: &Node, ids: &HashSet<NodeId>) -> Option<&'static str> {
+    let mut why = None;
+    for member in n.children().into_iter().flatten().filter(|_| is_intertwine(n)) {
+        member.walk(&mut |c| {
+            if why.is_none() && ids.contains(&c.id) {
+                why = refused_member(c);
+            }
+        });
+    }
+    why
 }
 
 /// The Intertwine groups that `ids` are members of, each once.

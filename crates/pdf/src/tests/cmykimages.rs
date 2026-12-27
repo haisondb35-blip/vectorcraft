@@ -569,6 +569,123 @@ fn image_doc(blob: ImageBlob, w: u32, h: u32) -> Document {
     d
 }
 
+#[test]
+fn profiled_psd_print_separations_convert_process_inks_and_keep_named_spots() {
+    use vectorcraft_color::cms::{Cms, ColorSettings, Intent, PROCESS_PLATES};
+    use vectorcraft_doc::separated::{InkPlate, Separated};
+
+    let fallback = [0.8, 0.6, 0.0, 0.1];
+    let plate = |name: &str, cmyk, data| InkPlate { name: name.into(), cmyk, data };
+    let s = Separated::new(
+        4,
+        1,
+        vec![
+            plate("Cyan", [0.0; 4], vec![255, 255, 0, 0]),
+            plate("Process Spot", [0.0; 4], vec![255, 0, 255, 0]),
+            plate("Named Ink", [0.0; 4], vec![0, 128, 0, 64]),
+        ],
+    )
+    .unwrap()
+    .with_psd_equivalents(vec![("Process Spot".into(), fallback), ("Named Ink".into(), [0.0; 4])]);
+    let profile = cms::icc_bytes(GENERIC_CMYK).unwrap();
+    let mut d = image_doc(ImageBlob::psd_separated_tiff(&s, None, None, Some(&profile)).unwrap(), 4, 1);
+    d.color_profiles.cmyk = Some(DEVICE_CMYK.into());
+    d.swatches.push(Swatch { name: "Named Ink".into(), paint: Paint::solid(Color::BLACK), global: true, spot: true });
+    let source = Cms::new(&ColorSettings::default()).unwrap().with_cmyk_icc(&profile).unwrap();
+    let dest = Cms::new(&ColorSettings { cmyk: cms::FOGRA52_CMYK.into(), ..Default::default() }).unwrap();
+    let samples = |d: &Document, profile: &str, preserve_numbers| {
+        let settings: PrintSettings =
+            serde_json::from_value(json!({"output":{"mode":"separations"},"color":{"profile":profile,"preserveNumbers":preserve_numbers}})).unwrap();
+        let plan = plan(d, &PrintOptions { settings, ..Default::default() }).unwrap();
+        plan.sheets
+            .iter()
+            .map(|sheet| {
+                let name = &sheet.ink.as_ref().unwrap().name;
+                let image = plan.plates[sheet.plate.unwrap()].images["img"].coverage().unwrap();
+                (name.clone(), image.2)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let original = samples(&d, DEVICE_CMYK, true);
+    // With no CMYK printer profile, a tagged PSD still separates into the document space.
+    let explicit = samples(&d, DEVICE_CMYK, false);
+    assert_ne!(explicit, original);
+    assert_eq!(samples(&d, "", false), explicit);
+    assert_eq!(samples(&d, cms::SRGB, false), explicit);
+    assert_eq!(samples(&d, "", true), original);
+    let equal_profile = samples(&d, GENERIC_CMYK, false);
+    let converted = samples(&d, cms::FOGRA52_CMYK, false);
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    for (index, name) in PROCESS_PLATES.iter().enumerate() {
+        assert_eq!(original[*name], equal_profile[*name]);
+        // Process and converted-spot coverage overlap in the first pixel and appear alone in the
+        // next two. The last pixel has only the named spot and must stay clear on process plates.
+        let mixed = [[1.0, 0.6, 0.0, 0.1], [1.0, 0.0, 0.0, 0.0], fallback, [0.0; 4]];
+        for (pixel, [c, m, y, k]) in mixed.into_iter().enumerate() {
+            assert_eq!(original[*name][pixel], byte(mixed[pixel][index]));
+            let want = source.inks_in(&dest, &Color::cmyk(c, m, y, k), Intent::RelativeColorimetric);
+            assert!(converted[*name][pixel].abs_diff(byte(want[index])) <= 10, "{name}, pixel {pixel}: {converted:?}");
+        }
+    }
+    assert_ne!(converted, original);
+    for samples in [original, equal_profile, converted] {
+        assert_eq!(samples["Named Ink"], [0, 128, 0, 64]);
+    }
+
+    // When the PSD and document already share a profile, an RGB process swatch must still
+    // separate in that profile before its coverage is combined with the PSD's process planes.
+    d.color_profiles.cmyk = Some(GENERIC_CMYK.into());
+    let color = Color::rgb(0.25, 0.5, 0.75);
+    d.swatches.push(Swatch { name: "Process Spot".into(), paint: Paint::solid(color), global: false, spot: false });
+    let preserved = samples(&d, cms::FOGRA52_CMYK, true);
+    let document = Cms::new(&ColorSettings::default()).unwrap();
+    for (i, ink) in PROCESS_PLATES.iter().enumerate() {
+        assert_eq!(preserved[*ink][2], byte(document.to_cmyk(&color, Intent::RelativeColorimetric)[i]));
+    }
+}
+
+#[test]
+fn an_untagged_spot_psd_uses_the_print_destination_only_when_asked() {
+    use vectorcraft_color::cms::PROCESS_PLATES;
+    use vectorcraft_doc::separated::{InkPlate, Separated};
+
+    let s = Separated::new(
+        2,
+        1,
+        vec![
+            InkPlate { name: "Cyan".into(), cmyk: [0.0; 4], data: vec![255, 0] },
+            InkPlate { name: "Varnish".into(), cmyk: [0.0; 4], data: vec![140, 255] },
+        ],
+    )
+    .unwrap();
+    let mut d = image_doc(ImageBlob::psd_separated_tiff(&s, None, None, None).unwrap(), 2, 1);
+    d.color_profiles.cmyk = Some(GENERIC_CMYK.into());
+    d.swatches.push(Swatch { name: "Varnish".into(), paint: Paint::solid(Color::WHITE), global: true, spot: true });
+    let samples = |profile: &str, preserve_numbers| {
+        let settings = serde_json::from_value(json!({
+            "output": {"mode": "separations"}, "color": {"profile": profile, "preserveNumbers": preserve_numbers}
+        }))
+        .unwrap();
+        let p = plan(&d, &PrintOptions { settings, ..Default::default() }).unwrap();
+        p.sheets
+            .iter()
+            .map(|sheet| {
+                let name = &sheet.ink.as_ref().unwrap().name;
+                let coverage = p.plates[sheet.plate.unwrap()].images["img"].coverage().unwrap().2;
+                (name.clone(), coverage)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let original = samples(GENERIC_CMYK, false);
+    assert_eq!(samples(DEVICE_CMYK, true), original);
+    let converted = samples(DEVICE_CMYK, false);
+    assert_ne!(converted, original);
+    assert_eq!(converted["Varnish"], [140, 255]);
+    for name in PROCESS_PLATES {
+        assert_eq!(converted[name][1], 0, "blank process pixel stays clear on {name}");
+    }
+}
+
 /// An image placed from a DCS file prints each of its plates on its own ink: a spot plate on its
 /// spot ink's plate, or as its process equivalent when spots print as process. Its composite, the
 /// CMYK samples every other reader sees, never prints on a separation.
@@ -1158,6 +1275,191 @@ fn preserve_numbers_converts_a_cmyk_image_that_carries_another_profile() {
     let back = import(&out.bytes).unwrap();
     let inks = all_images(&back)[0].cmyk().unwrap().data;
     assert!(inks.as_chunks::<4>().0.iter().all(|p| close(p, &want, 3)), "PDF/X-1a: {inks:?} vs {want:?}");
+}
+
+#[test]
+fn preserve_numbers_converts_the_psd_base_like_a_cmyk_tiff() {
+    use vectorcraft_color::cms::PROCESS_PLATES;
+    use vectorcraft_doc::separated::{InkPlate, Separated};
+
+    let ink = [0, 102, 255, 0];
+    let profile = cms::icc_bytes(cms::FOGRA52_CMYK).unwrap();
+    let mut plates: Vec<_> =
+        PROCESS_PLATES.into_iter().zip(ink).map(|(name, sample)| InkPlate { name: name.into(), cmyk: [0.0; 4], data: vec![sample] }).collect();
+    plates.push(InkPlate { name: "Press Violet".into(), cmyk: [0.5, 0.6, 0.0, 0.0], data: vec![180] });
+    let separated = Separated::new(1, 1, plates).unwrap().with_psd_equivalents(vec![("Press Violet".into(), [0.5, 0.6, 0.0, 0.0])]);
+    let mut spot = image_doc(ImageBlob::psd_separated_tiff(&separated, None, None, Some(&profile)).unwrap(), 1, 1);
+    spot.swatches.push(Swatch { name: "Press Violet".into(), paint: Paint::solid(Color::cmyk(0.5, 0.6, 0.0, 0.0)), spot: true, global: true });
+    let mut plain = image_doc(cmyk_tiff_with(ink, 1, 1, &profile), 1, 1);
+    let settings = opts(json!({"output":{"conversion":"preserveNumbers","destination":cms::FOGRA51_CMYK,"profiles":"taggedSource"}}));
+    let export = |d: &Document| import(&export_with_report(d, &settings).unwrap().bytes).unwrap();
+    let base = |d: &Document| all_images(d).into_iter().find_map(|blob| blob.cmyk()).unwrap().data;
+    for document_profile in [cms::DEVICE_CMYK, cms::FOGRA52_CMYK] {
+        spot.color_profiles.cmyk = Some(document_profile.into());
+        plain.color_profiles.cmyk = Some(document_profile.into());
+        let tiff_base = base(&export(&plain));
+        let exported = export(&spot);
+        assert_ne!(tiff_base, ink, "the destination uses different ink numbers");
+        assert_eq!(base(&exported), tiff_base, "the two base images use the same destination ink numbers with {document_profile}");
+        assert!(exported.swatch("Press Violet").is_some_and(|swatch| swatch.spot));
+    }
+}
+
+/// [`image_doc`] in RGB, whose image shows through the CMYK profile it embeds.
+fn own_profile_doc(blob: ImageBlob) -> Document {
+    let mut d = image_doc(blob, 4, 4);
+    d.color_mode = ColorMode::Rgb;
+    let id = d.layers[0].children().unwrap()[0].id;
+    d.node_mut(id).unwrap().extras_mut().embedded_profile = true;
+    d
+}
+
+/// The first pixel of each image of `d` exported with the Output settings `output`, which convert
+/// them to RGB.
+fn exported_rgb(d: &Document, output: serde_json::Value) -> Vec<[u8; 3]> {
+    let out = export_with_report(d, &opts(json!({"output": output}))).unwrap();
+    assert!(!out.warnings.iter().any(|w| w == crate::output::CMYK_PROFILE_UNUSED), "{output}: no numbers were kept: {:?}", out.warnings);
+    let back = import(&out.bytes).unwrap();
+    let first = |b: &ImageBlob| {
+        assert!(!b.is_cmyk(), "{output}");
+        let (.., px) = b.rgba().unwrap();
+        [px[0], px[1], px[2]]
+    };
+    all_images(&back).into_iter().map(first).collect()
+}
+
+/// An RGB destination gives a CMYK image the color the canvas shows: through the profile the image
+/// embeds where its object says so in an RGB document, and through the document's otherwise, for
+/// two objects of one image too. A profile that can't be used shows as the document's.
+#[test]
+fn an_rgb_destination_converts_a_cmyk_image_through_the_profile_it_shows_through() {
+    let ink = [0u8, 255, 255, 0];
+    let icc = cms::icc_bytes(cms::FOGRA52_CMYK).unwrap();
+    let source = cms::active();
+    let shown = |c: &cms::Cms| c.cmyk_to_srgb(ink.map(|v| f32::from(v) / 255.0), false).map(|v| (v * 255.0).round() as u8);
+    let (own, document) = (shown(&source.with_cmyk_icc(&icc).unwrap()), shown(&source));
+    assert!(!close(&own, &document, 10), "the profiles show other colors: {own:?}, {document:?}");
+    let blob = || cmyk_tiff_with(ink, 4, 4, &icc);
+    for output in [
+        json!({"conversion": "destination", "destination": SRGB}),
+        json!({"conversion": "preserveNumbers", "destination": SRGB}),
+        // Tagged as sRGB: the sRGB equivalents of the destination's colors.
+        json!({"conversion": "destination", "destination": cms::DISPLAY_P3, "profiles": "all"}),
+    ] {
+        let first = |d: &Document| exported_rgb(d, output.clone())[0];
+        let mut d = own_profile_doc(blob());
+        assert!(close(&first(&d), &own, 3), "{output}: {:?} vs {own:?}", first(&d));
+
+        // Another object of the image, which shows through the document's profile.
+        let layer = d.layers[0].id;
+        let mut other = Node::clone(&d.layers[0].children().unwrap()[0]);
+        other.id = d.alloc_id();
+        other.extras_mut().embedded_profile = false;
+        d.insert(Some(layer), 1, other).unwrap();
+        let both = exported_rgb(&d, output.clone());
+        assert_eq!(both.len(), 2, "{output}: {both:?}");
+        for want in [own, document] {
+            assert!(both.iter().any(|c| close(c, &want, 3)), "{output}: {both:?} holds {want:?}");
+        }
+
+        // With a mask written into it.
+        let mut masked = masked_doc(png(image::GrayImage::from_raw(2, 2, vec![255, 128, 0, 64]).unwrap()), true, false);
+        masked.color_mode = ColorMode::Rgb;
+        masked.images.insert("img".into(), cmyk_tiff_with(ink, 2, 2, &icc));
+        assert!(close(&first(&masked), &document, 3), "{output}, masked: {:?} vs {document:?}", first(&masked));
+        let id = masked.layers[0].children().unwrap()[0].id;
+        masked.node_mut(id).unwrap().extras_mut().embedded_profile = true;
+        assert!(close(&first(&masked), &own, 3), "{output}, masked: {:?} vs {own:?}", first(&masked));
+
+        // A CMYK document shows every image through its own profile.
+        let mut cmyk = own_profile_doc(blob());
+        cmyk.color_mode = ColorMode::Cmyk;
+        assert!(close(&first(&cmyk), &document, 3), "{output}, CMYK document: {:?} vs {document:?}", first(&cmyk));
+
+        // Bytes after the profile keep it out of a written file, not from the canvas.
+        let padded = [&icc[..], &[0; 4]].concat();
+        let jpeg = ImageBlob::new("image/jpeg", cmyk_jpeg_with(&flat(ink, 16), 4, 4, &padded));
+        assert!(jpeg.cmyk_icc_profile().is_some() && crate::images::cmyk_icc(&jpeg).is_none());
+        let padded = own_profile_doc(jpeg);
+        assert!(close(&first(&padded), &own, 4), "{output}, padded profile: {:?} vs {own:?}", first(&padded));
+
+        let unusable = own_profile_doc(cmyk_tiff_with(ink, 4, 4, &cmyk_profile(|_| {})));
+        assert!(close(&first(&unusable), &document, 3), "{output}, unusable profile: {:?} vs {document:?}", first(&unusable));
+    }
+}
+
+/// Convert to Destination with another CMYK profile converts an image shown through its own profile
+/// from that one, and keeps its inks when that is the destination's.
+#[test]
+fn a_cmyk_destination_converts_a_cmyk_image_from_the_profile_it_shows_through() {
+    let ink = [0u8, 255, 255, 0];
+    let icc = |name: &str| cms::icc_bytes(name).unwrap();
+    let source = cms::active();
+    let from = source.with_cmyk_icc(&icc(cms::FOGRA52_CMYK)).unwrap();
+    let to = source.with_cmyk_icc(&icc(cms::FOGRA51_CMYK)).unwrap();
+    let Color::Cmyk { c, m, y, k } = from.convert_into(&to, &Color::cmyk(0.0, 1.0, 1.0, 0.0), source.settings().intent) else {
+        panic!("a CMYK color converts to CMYK");
+    };
+    let want = [c, m, y, k].map(|v| (v * 255.0).round() as u8);
+    let inks = |d: &Document| {
+        let s = opts(json!({"output": {"conversion": "destination", "destination": cms::FOGRA51_CMYK}}));
+        let out = export_with_report(d, &s).unwrap();
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        all_images(&import(&out.bytes).unwrap())[0].cmyk().unwrap().data[..4].to_vec()
+    };
+    let plain = |mut d: Document| {
+        let id = d.layers[0].children().unwrap()[0].id;
+        d.node_mut(id).unwrap().extras_mut().embedded_profile = false;
+        d
+    };
+    let d = own_profile_doc(cmyk_tiff_with(ink, 4, 4, &icc(cms::FOGRA52_CMYK)));
+    assert!(close(&inks(&d), &want, 3), "{:?} vs {want:?}", inks(&d));
+    assert!(!close(&inks(&plain(d)), &want, 10), "the document's profile gives other inks than {want:?}");
+    let d = own_profile_doc(cmyk_tiff_with(ink, 4, 4, &icc(cms::FOGRA51_CMYK)));
+    assert_eq!(inks(&d), ink, "in the destination's profile already");
+    assert_ne!(inks(&plain(d)), ink, "read in the document's profile");
+
+    // A profile without a table for the intent converts from the colors it shows.
+    let relative_only = without_saturation(&icc(cms::FOGRA52_CMYK));
+    let intent = cms::Intent::Saturation;
+    let settings = cms::ColorSettings { intent, ..cms::ColorSettings::default() };
+    let dest = cms::Cms::new(&cms::ColorSettings { cmyk: cms::FOGRA51_CMYK.into(), ..settings.clone() }).unwrap();
+    let context = Arc::new(cms::Cms::new(&settings).unwrap());
+    let from = context.with_cmyk_icc(&relative_only).unwrap();
+    let want = dest.lab_to_cmyk(from.cmyk_display_lab([0.0, 1.0, 1.0, 0.0]), intent).map(|v| (v * 255.0).round() as u8);
+    let d = own_profile_doc(cmyk_tiff_with(ink, 4, 4, &relative_only));
+    let got = cms::with_active(context.clone(), || inks(&d));
+    assert!(close(&got, &want, 3), "{got:?} vs {want:?}");
+    let got = cms::with_active(context, || inks(&plain(d)));
+    assert!(!close(&got, &want, 10), "the document's profile gives other inks than {want:?}: {got:?}");
+}
+
+/// Convert to Destination leaves out a CMYK TIFF whose inks can't be read, which would be written
+/// in RGB, also when it shows through the destination's own profile and needs no conversion.
+#[test]
+fn an_unreadable_cmyk_tiff_in_the_destinations_profile_is_unconverted() {
+    let s = opts(json!({"output": {"conversion": "destination", "destination": cms::FOGRA51_CMYK}})).settings;
+    let recoded = |blob: ImageBlob| {
+        let d = own_profile_doc(blob);
+        let out = crate::output::ColorOut::new(&d, &s).unwrap();
+        let reading = crate::output::InkReading { own_profile: true, ..Default::default() };
+        out.recode_cmyk_image(&d.images["img"], (40.0, 40.0), &s.compression, true, None, reading)
+    };
+    let tiff = cmyk_tiff_with([0, 255, 255, 0], 4, 4, &cms::icc_bytes(cms::FOGRA51_CMYK).unwrap());
+    let read = recoded(tiff.clone());
+    assert!(read.image.is_some() && !read.unconverted, "readable inks are written");
+
+    // Its strip offset (tag 273) is past its end.
+    let mut bytes = tiff.bytes.to_vec();
+    let ifd = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let entries = usize::from(u16::from_le_bytes([bytes[ifd], bytes[ifd + 1]]));
+    let offset = (0..entries).map(|i| ifd + 2 + i * 12).find(|&e| u16::from_le_bytes([bytes[e], bytes[e + 1]]) == 273).unwrap();
+    let past = u32::try_from(bytes.len()).unwrap() + 1024;
+    bytes[offset + 8..offset + 12].copy_from_slice(&past.to_le_bytes());
+    let blob = ImageBlob::new("image/tiff", bytes);
+    assert!(blob.is_cmyk() && blob.cmyk().is_none() && blob.cmyk_icc_profile().is_some());
+    let unread = recoded(blob);
+    assert!(unread.image.is_none() && unread.unconverted);
 }
 
 /// A declared but malformed profile must be reported, even if the CMYK profile reader filters

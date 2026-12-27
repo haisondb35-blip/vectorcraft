@@ -44,8 +44,12 @@ pages describe it.
 - The object types **Plane**, **Extrude**, **Revolve** and **Inflate** sit at the top. A type applies its effect
   to each selected object that has no 3D effect (Plane is Rotate, Extrude is Extrude & Bevel), and changes the
   3D effect of each other selected object in place (`effect.setParams` with `threeDType`): the settings both
-  effects take keep their values, and the rest start at the new effect's defaults. One click is one undo step,
-  and an object whose effect already has the type does not change.
+  effects take keep their values, and the rest start at the new effect's defaults, unless the panel remembers
+  that object's own earlier settings for the new type. Switching away keeps each converted object's settings
+  for the type it leaves (keyed by document, object and effect), and switching back seeds them again, but only
+  the settings the type left does not take: shared settings such as rotation stay as the conversion left them,
+  and lights and mapped graphics stay with the conversion. The memory lasts while the document is open. One
+  click is one undo step, and an object whose effect already has the type does not change.
 - **Render Settings › Wireframe**, under the object types, draws each selected 3D object as the edges of its
   faces instead of its shaded surface, as the public
   [Render 3D vector artwork](https://helpx.adobe.com/illustrator/desktop/special-effects-styles/create-3d-graphics/render-3d-vector-artwork.html)
@@ -459,6 +463,9 @@ solids are ([Groups](#groups)), turned about one shared axis.
 - An envelope builds from its bent art, and a repeat (grid, radial, mirror or Repeater) from its copies, cut to the
   boundary of a clipped Repeater. Expanding either leaves the effect on a group of that art, a clipping group for a
   clipped Repeater, which draws the same solid. Releasing either leaves the effect on a group of the source art, so the solid is that of the source.
+- The solids of a blend, an envelope or a repeat never knock each other out, whatever its Knockout Group setting.
+  The group that Expand or Release puts the 3D effect on has Knockout Group off, so Expand does not change the
+  drawing. Without a visible 3D effect that group keeps the setting. This is VectorCraft's own rule.
 - A symbol instance builds from its symbol's art where the instance places it. Redefining the symbol reshapes the
   solid. An instance of a symbol that is not in the document, a symbol that holds an instance of itself, or art
   nested more than 64 levels deep is refused.
@@ -945,7 +952,9 @@ Rotate (Classic) and the other 3D effects take no map. The command is `threeD.ma
 - **Surface**: the first, previous, next and last buttons and a number field pick the surface, with the count beside
   them. A light gray mark shows that the surface faces the viewer and a dark gray mark that it is hidden. With Preview
   on, the surface is outlined in red on the artboard.
-- **Symbol**: None or one of the document's symbols. Each surface keeps one symbol.
+- **Symbol**: None or one of the document's symbols. Each surface keeps one symbol. While the document has no symbols,
+  a line under the list says to add artwork to the Symbols panel. A surface that can take no map because the object
+  has reached its limit shows None without the line.
 - The surface is shown laid out flat with the box of the mapped art on it. A drag inside the box moves the art, a
   drag of a side or corner handle scales it about its center, and a drag just outside the box turns it. The box
   follows the pointer until the button is released. Escape while the button is held ends the drag and puts the map

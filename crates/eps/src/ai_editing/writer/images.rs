@@ -14,6 +14,7 @@ use vectorcraft_color::swatch::REGISTRATION;
 use vectorcraft_color::{Color, Paint};
 use vectorcraft_doc::source_icc::{SampleProfile, Scratch, rgba_in_srgb};
 use vectorcraft_doc::{FillLayer, ImageBlob, ImageObject, LinkInfo, Node};
+use vectorcraft_eps_read::ai_editing::OPAQUE_INK_KEY;
 
 use super::copies::link_text;
 use super::{Writer, Xy};
@@ -39,9 +40,6 @@ pub(in crate::ai_editing) const IMAGE_DATA: &str = "copies of images past 512 MB
 const MAX_IMAGE_DATA: usize = 512 << 20;
 /// What ends the `XI` line before an image's samples.
 const RASTER_LEAD: &[u8] = b"\r\n";
-/// The entry in an ink image's dictionary that marks it opaque ([`Node::colorize_opaque`]): 1, or 2
-/// when its white pixels are clear on the canvas ([`Node::colorize_clear_on_screen`]).
-pub(crate) const OPAQUE_INK_KEY: &str = "VectorCraftOpaqueInk";
 
 /// The most pixels an image is written with: as many as the reader reads.
 pub(super) const MAX_PIXELS: u64 = 1 << 25;
@@ -460,23 +458,22 @@ impl Writer<'_> {
         im.link.is_some() && self.places_links()
     }
 
-    /// Whether image `im` of node `n` can be written with an art style whose drawn look is the image
-    /// too ([`Self::styled_object`]): its pixels can be read, and two copies of them, as
-    /// [`Self::image`] writes them, stay within the limit on image data. Not an image whose alpha
-    /// channel opens as an opacity mask, as that of CMYK pixels and of an ink's tints does: the mask
-    /// would hide the effects around the image.
-    pub(super) fn image_takes_style(&mut self, n: &Node, im: &ImageObject) -> bool {
+    /// The bytes of one copy of image `im` of node `n`, as [`Self::image`] writes it, when the image
+    /// can be written with an art style whose drawn look holds the image too
+    /// ([`Self::styled_object`]): its pixels can be read. `None` for an image whose alpha channel
+    /// opens as an opacity mask, as that of CMYK pixels and of an ink's tints does: the mask would
+    /// hide the effects around the image, and Transforms don't move it.
+    pub(super) fn style_image_bytes(&mut self, n: &Node, im: &ImageObject) -> Option<usize> {
         let doc = self.doc;
-        let Some(blob) = doc.image_blob(im) else { return false };
-        let Some(read) = self.samples(blob) else { return false };
+        let blob = doc.image_blob(im)?;
+        let read = self.samples(blob)?;
         let placed = self.image_placed(im);
         let written = self.colorized(n, blob, &read, placed).unwrap_or(read);
         let samples = &written.0;
         if !placed && samples.alpha.is_some() && (samples.kind == 4 || matches!(samples.form, Form::Ink(_))) {
-            return false;
+            return None;
         }
-        let bytes = if placed { preview_bytes(samples) } else { samples.raster_bytes(samples.width, samples.height) };
-        self.payload_bytes.saturating_add(bytes.saturating_mul(2)) <= max_image_data()
+        Some(if placed { preview_bytes(samples) } else { samples.raster_bytes(samples.width, samples.height) })
     }
 
     /// Image object `im` of node `n`, of transparency `xy`: embedded, a raster ([`Self::raster`]); linked, a

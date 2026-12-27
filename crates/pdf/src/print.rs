@@ -45,7 +45,7 @@ use vectorcraft_doc::overprint::{DiscardWhite, OverprintBlack, clear_appearance_
 use vectorcraft_doc::{ColorMode, Document, Node, NodeKind};
 
 pub use layout::{MAX_COPIES_PER_SHEET, MAX_TILES, TileGrid};
-pub use plates::{InklessImages, document_inks, in_separation_spaces, print_inks};
+pub use plates::{InklessImages, document_inks, in_separation_spaces, print_inks, with_own_mask_art};
 pub use settings::*;
 pub use tiling::{TilingPage, tiling};
 
@@ -86,8 +86,9 @@ pub struct PrintOptions {
     pub postscript: bool,
     /// The job goes to a print queue, which puts each page on the paper as it is (macOS does
     /// not turn a landscape page to the paper): a page whose paper the layout turned to landscape
-    /// is written upright, the art turned a quarter anticlockwise, as a printer driver turns a
-    /// landscape job. Paper that is wide in Portrait, and transverse pages, stay as they are.
+    /// is turned back to the paper's own shape, the art a quarter anticlockwise, as a printer driver
+    /// turns a landscape job. Letter is written upright, and paper that is itself wide (a 4 × 2 in
+    /// label) wide. Paper that is wide in Portrait, and transverse pages, stay as they are.
     pub for_printer: bool,
     /// How composite PDF output writes the colors of a CMYK document that has no printer profile.
     pub colors: DocumentColors,
@@ -700,6 +701,9 @@ impl Placing {
         self.check_limit((level.is_none_or(|at| self.heights.deepest(doc, &g, at) <= vectorcraft_doc::depth::MAX_DRAWN_DEPTH)).then_some(()))?;
         self.undistorted |= vectorcraft_effects::holds_distorted_repeater(doc, n, Default::default());
         g.take_effects_as_group(n);
+        if vectorcraft_effects::builds_solid(n) {
+            g.knockout = vectorcraft_doc::Knockout::Off;
+        }
         g.extras_mut().attrs = n.extras().attrs.clone();
         self.budget = left;
         Some(g)
@@ -1150,11 +1154,10 @@ pub fn plan<'a>(doc: &'a Document, opts: &PrintOptions) -> Result<PrintPlan<'a>,
     let title = opts.title.clone().unwrap_or_else(|| job.doc.title.clone());
     let created = opts.created.or_else(vectorcraft_doc::metadata::output_time);
     let sep = Separator::new(&job.doc, set, opts.postscript);
-    let plates: Vec<Document> = (0..job.plates.len())
-        .filter_map(|p| job.ink(Some(p)))
-        .map(|i| sep.plate_cancellable(&i.name))
-        .collect::<Result<_, _>>()
-        .map_err(|_| PdfError::Cancelled)?;
+    let inks: Vec<_> = (0..job.plates.len()).filter_map(|p| job.ink(Some(p))).collect();
+    let process_images = sep.psd_process_images(inks.iter().filter(|i| !i.spot).map(|i| i.name.as_str())).map_err(|_| PdfError::Cancelled)?;
+    let plates: Vec<Document> =
+        inks.into_iter().map(|i| sep.plate_cancellable(&i.name, &process_images)).collect::<Result<_, _>>().map_err(|_| PdfError::Cancelled)?;
     let marks = crate::printer_marks(&set.marks);
     let in_rip = (set.output.mode == OutputMode::InRip).then(|| plates::in_rip_document(&job.doc, set));
     let device_inks = if in_rip.is_some() { job.inks.clone() } else { vec![] };
@@ -1187,7 +1190,7 @@ pub fn plan<'a>(doc: &'a Document, opts: &PrintOptions) -> Result<PrintPlan<'a>,
             };
             // Only the paper the layout turned: custom paper can be wide in Portrait.
             let turned = l.orientation.landscape() && !set.transverse;
-            Some(if opts.for_printer && turned { upright(sheet) } else { sheet })
+            Some(if opts.for_printer && turned { turned_back(sheet) } else { sheet })
         })
         .collect();
     let order = job.order(set);
@@ -1198,11 +1201,12 @@ pub fn plan<'a>(doc: &'a Document, opts: &PrintOptions) -> Result<PrintPlan<'a>,
     Ok(PrintPlan { plates, device_inks, sheets, order, title, created, warnings, setting_notes: job.setting_notes, doc })
 }
 
-/// Landscape sheet `s` upright on the paper ([`PrintOptions::for_printer`]): a page wider than
-/// tall turns a quarter anticlockwise, its top to the paper's left edge.
-fn upright(mut s: PlannedSheet) -> PlannedSheet {
+/// Sheet `s`, whose paper the layout turned to landscape, back on the paper as it is
+/// ([`PrintOptions::for_printer`]): a quarter anticlockwise, its top to the paper's left edge. A
+/// square one stays.
+fn turned_back(mut s: PlannedSheet) -> PlannedSheet {
     let (w, h) = s.size;
-    if w <= h {
+    if w == h {
         return s;
     }
     // y down: the top-right corner (w, 0) goes to the top-left, the top-left to the bottom-left.
@@ -1595,6 +1599,38 @@ mod repeater_review_tests {
         assert!(PlacementDepth::of(&doc).deepest(&doc, &expanded, 1) > MAX_DRAWN_DEPTH, "the fourth inline branch is too deep in isolation");
         assert!(!place_repainted_instances(&mut doc, true).placement_limited, "the printed layer already used one inline expansion");
         assert!(matches!(doc.symbols[index].art.kind, NodeKind::Group { .. }), "the Repeater was placed for separations");
+    }
+
+    /// The solids of a 3D effect on a Repeater placed for separations never knock each other out,
+    /// as on the canvas. Without a visible 3D effect the group keeps the Repeater's setting.
+    #[test]
+    fn a_placed_repeaters_solids_never_knock_each_other_out() {
+        use craft_geom::shapes;
+        use vectorcraft_doc::repeater::BackdropMode;
+        use vectorcraft_doc::{Appearance, Knockout, RepeatKind, RepeatSpec};
+
+        for (visible, want) in [(true, Knockout::Off), (false, Knockout::On)] {
+            let mut doc = Document::new(100.0, 100.0);
+            let shape = |id, size| Node::path(id, shapes::rectangle(Rect::new(0.0, 0.0, size, size)), Appearance::default_art());
+            let (mark, boundary) = (shape(doc.alloc_id(), 5.0), shape(doc.alloc_id(), 20.0));
+            let mut spec = RepeatSpec::repeater(vec![Arc::new(mark)], Arc::new(boundary));
+            let RepeatKind::Repeater(grid) = &mut spec.kind else { panic!("Repeater") };
+            grid.clipped = false;
+            grid.backdrop.colorizer = BackdropMode::BackdropContent;
+            let id = doc.alloc_id();
+            let mut repeat = Node::new(id, NodeKind::Repeat(spec));
+            repeat.knockout = Knockout::On;
+            let mut effect = vectorcraft_effects::new_effect(vectorcraft_effects::EXTRUDE, &serde_json::json!({})).unwrap();
+            effect.visible = visible;
+            repeat.appearance.effects.push(effect);
+            doc.insert(doc.default_layer(), usize::MAX, repeat).unwrap();
+
+            assert!(!place_repainted_instances(&mut doc, true).placement_limited);
+            let group = doc.node(id).unwrap();
+            assert!(matches!(group.kind, NodeKind::Group { .. }), "{:?}", group.kind);
+            assert_eq!(group.appearance.effects.len(), 1);
+            assert_eq!(group.knockout, want, "3D effect visible: {visible}");
+        }
     }
 
     #[test]

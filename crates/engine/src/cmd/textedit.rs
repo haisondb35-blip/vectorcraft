@@ -2268,13 +2268,16 @@ fn create_in_path(s: &mut Session, p: &Value) -> Result<Value> {
         anti_alias: Default::default(),
         system_layout: false,
         fractional_widths: true,
+        whole_width: 1.0,
         list_count: 0,
         file_fonts: None,
+        source_lines: None,
         list_level_counts: Vec::new(),
         type_path_paint: None,
         cached_bounds: None,
         cached_baselines: Vec::new(),
         cached_ink: None,
+        cached_fit: None,
     };
     // The type starts at the point of the path nearest `at` as the path runs, flipped or not.
     if flip {
@@ -2612,13 +2615,16 @@ fn headline_tracking(t: &TextObject, target: f64) -> Option<f64> {
             anti_alias: Default::default(),
             system_layout: t.system_layout,
             fractional_widths: t.fractional_widths,
+            whole_width: t.whole_width,
             list_count: 0,
             file_fonts: None,
+            source_lines: None,
             list_level_counts: Vec::new(),
             type_path_paint: None,
             cached_bounds: None,
             cached_baselines: Vec::new(),
             cached_ink: None,
+            cached_fit: None,
         };
         for r in &mut h.runs {
             r.style.tracking = tr;

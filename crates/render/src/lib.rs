@@ -75,6 +75,15 @@ pub fn color_settings_key(cms: &vectorcraft_color::cms::Cms) -> u64 {
     h.finish()
 }
 
+/// Whether `n` is a CMYK image `doc` shows through the CMYK profile its file embeds, when that one
+/// is usable: an RGB document does with [`vectorcraft_doc::NodeExtras::embedded_profile`], and a
+/// CMYK document draws every image's inks through its own profile. For [`cmyk_rgba`].
+pub fn shows_embedded_profile(doc: &Document, n: &Node) -> bool {
+    n.extras().embedded_profile
+        && doc.color_mode != vectorcraft_doc::ColorMode::Cmyk
+        && matches!(&n.kind, NodeKind::Image(im) if doc.image_blob(im).is_some_and(vectorcraft_doc::ImageBlob::is_cmyk))
+}
+
 /// Art made to measure an object ([`Renderer::measured`]): the object, its art, and the key of
 /// what the art read from outside the object (`None`: nothing), with its warnings.
 type MeasuredArt = (Arc<Node>, Arc<Node>, Option<u64>, frame::FxArtWarnings);
@@ -82,6 +91,10 @@ type MeasuredArt = (Arc<Node>, Arc<Node>, Option<u64>, frame::FxArtWarnings);
 /// A 3D effect's art ([`Renderer::three_d_bounds`]), held weakly, and its bounds once measured at a
 /// raster effects resolution (its bits) with a brush library (its key).
 type ThreeDArt = (std::sync::Weak<Node>, Option<((u64, u64), Option<Rect>)>);
+
+/// A layer whose evaluated art was measured ([`Renderer::pass_pieces`]), the bounds of the painted
+/// objects in that art, and the brush art the measure made.
+type PassPieces = (Arc<Node>, Arc<[Rect]>, fx::LiveBrushes);
 
 /// An object with a Rasterize effect ([`Renderer::rasterize_bounds`]), held weakly, what the bounds
 /// of its image were measured with, and those bounds.
@@ -131,6 +144,10 @@ type FxStage = (Arc<Node>, Arc<Node>, Arc<[Affine]>, u64, bool);
 /// A live object, the copy of it Outline view evaluates (`None`: the object itself), and the frame
 /// it was last used in ([`Renderer::sources_plain_in`]).
 type OutlineSources = (Arc<Node>, Option<Arc<Node>>, u64);
+
+/// A container, its [`Node::blends_through_in`], the frame that last asked
+/// ([`Renderer::sweep_blends`]) and, for one that shows symbols, what the answer was found from.
+type KeptBlend = (Arc<Node>, bool, u64, Option<Arc<fx::DocInputs>>);
 
 /// Sampling decisions for one cached content in [`Renderer::ink_pan_reuse`]: whether the CMY
 /// (index 0) and K (index 1) passes drew its kept raster resampled after a pan by part of a pixel
@@ -385,11 +402,12 @@ pub struct Renderer {
     measuring: bool,
     /// The export bounds of the objects measured without their hidden members
     /// (`encode::drawn_bounds`), by the object they were made from: kept for a pass over artboards,
-    /// let go when a frame ends.
-    pub(crate) pass_bounds: PtrMap<usize, (Arc<Node>, Option<Rect>)>,
+    /// let go when a frame ends. Each is kept with the brush art its measure made.
+    pub(crate) pass_bounds: PtrMap<usize, (Arc<Node>, Option<Rect>, fx::LiveBrushes)>,
     /// The painted objects' bounds in a layer's evaluated Pathfinder and geometry art, by the
-    /// layer held in its document: kept for a pass over artboards, let go when a frame ends.
-    pub(crate) pass_pieces: PtrMap<usize, (Arc<Node>, Arc<[Rect]>)>,
+    /// layer held in its document: kept for a pass over artboards, let go when a frame ends. Each is
+    /// kept with the brush art its measure made.
+    pub(crate) pass_pieces: PtrMap<usize, PassPieces>,
     /// Filtered retained Pathfinder result trees by source identity, kept for one measurement
     /// pass, with the same external-input invalidation as `pass_pieces`.
     pub(crate) pass_result_art: PtrMap<usize, (Arc<Node>, Arc<Node>)>,
@@ -442,9 +460,8 @@ pub struct Renderer {
     /// Copy of the backdrop of the non-isolated group being drawn offscreen, in its context's
     /// pixels: the elements of a non-isolated knockout group composite against it.
     backdrop: Option<Arc<Pixmap>>,
-    /// [`Node::blends_through`] per container, keyed by its address, with the stamp of the frame
-    /// that last asked ([`Self::sweep_blends`]).
-    blends: PtrMap<usize, (Arc<Node>, bool, u64)>,
+    /// [`Node::blends_through_in`] per container, keyed by its address.
+    blends: PtrMap<usize, KeptBlend>,
     /// How many entries of `blends` its sweeps have looked at.
     #[cfg(test)]
     blends_swept: usize,
@@ -525,6 +542,9 @@ pub struct Renderer {
     /// Inline graphics being drawn inside inline graphics (a symbol whose art holds text showing
     /// it): drawing stops at [`MAX_INLINE_DEPTH`].
     inline_depth: u32,
+    /// The addresses of the symbol art being drawn for an instance, the outermost first. An instance
+    /// of a symbol in that symbol's own art draws nothing ([`Self::in_symbol_art`]).
+    open_symbols: Vec<usize>,
     /// How the frame being drawn is rasterized ([`RenderOptions::precise`]): its offscreen groups,
     /// masks and patterns too.
     raster: vello_cpu::RasterizerSettings,
@@ -546,6 +566,9 @@ pub struct Renderer {
     proof_art: Option<proof::Prepared>,
     /// The same art prepared for overprints only, without mapping the source paints to plates.
     proof_source_art: Option<proof::Prepared>,
+    /// The swatches of the document last drawn with Separations Preview joined with those of its
+    /// placed files ([`proof::with_placed_inks`]).
+    placed_inks: Option<proof::PlacedInks>,
     /// Plate lookups for the current canvas, retained through other documents' redraws.
     proof_plates: Option<Arc<proof::PlateLut>>,
     /// Plate-prepared art and its last use, kept for the placed documents the frame shows.
@@ -565,6 +588,13 @@ pub struct Renderer {
     /// The stack of the image node being drawn, set for [`Self::draw_image_in`] by its caller
     /// ([`Self::stack_of`]).
     stacked: Option<stacked::Stack>,
+    /// While the image of a mesh-warped image's piece is drawn through a clip layer or a mask, the
+    /// piece's outline in the document: all that shows of the image. It stays until the piece is
+    /// done, because a knockout group draws the image twice.
+    piece_clip: Option<BezPath>,
+    /// The kept tiles that the tiny pieces of the bent images in this frame share, one for each level
+    /// of an image: neighboring pieces can draw from different levels.
+    kept_tiles: Vec<renderer::KeptTiles>,
     /// The address of the document whose page is being drawn ([`Self::draw_page`]), 0 when none:
     /// images are drawn as stacks only there ([`Self::stack_of`]).
     stacked_page: usize,
@@ -620,8 +650,8 @@ mod view_items;
 
 pub use bounds::{
     drawn_bounds, drawn_bounds_with, drawn_bounds_with_brush_art, drawn_outline, drawn_outlines, effect_bounds, effect_bounds_without_brush_art,
-    effect_source_bounds, export_bounds, output_bounds, painted_bounds, painted_bounds_with, rasterize_bounds, rasterize_bounds_with,
-    rasterize_stage, rasterizes_in,
+    effect_source_bounds, export_bounds, output_bounds, painted_bounds, painted_bounds_with, painted_extent, painted_extent_with, rasterize_bounds,
+    rasterize_bounds_with, rasterize_stage, rasterizes_in,
 };
 pub use frame::FrameStats;
 use frame::{

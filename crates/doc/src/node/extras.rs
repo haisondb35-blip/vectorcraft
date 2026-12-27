@@ -313,10 +313,11 @@ pub struct NodeExtras {
     /// do not make a parallelogram, which its transform alone could place ([`crate::image_quad`]).
     pub image_quad: Option<Box<[Point; 4]>>,
     /// A CMYK image whose inks show through the CMYK ICC profile its file embeds instead of the
-    /// working CMYK profile: a CMYK TIFF opened as a document while Color Settings' CMYK policy is
-    /// Preserve Embedded Profiles. Its inks and profile are kept as the file has them; separations
-    /// and exports of its inks are unchanged. Unset, and for an image without a usable embedded
-    /// profile, its inks show through the working CMYK profile.
+    /// document's: one a document took in, from any file format, while Color Settings' CMYK policy
+    /// was Preserve Embedded Profiles. Its inks and profile are kept as the file has them;
+    /// separations and exports of its inks are unchanged. Unset, for an image without a usable
+    /// embedded profile, and in a CMYK document, its inks show through the document's CMYK profile
+    /// (the working one when it has none).
     pub embedded_profile: bool,
     /// Generated art object: the generator plug-in and parameters its group's children were drawn
     /// with (`plugin.generate`); its ordinary group children hold its art ([`crate::generated`]).
@@ -502,6 +503,48 @@ impl Node {
     #[inline]
     pub fn extras_if_any(&mut self) -> Option<&mut NodeExtras> {
         self.extras.0.as_deref_mut()
+    }
+
+    /// Give this object, which takes the place of `from`, the text wrap options of `from`, so area
+    /// type goes on wrapping around it. The options stay on one object: the parts made of a path,
+    /// compound path, type, image or gradient mesh lose the copies they hold. What a group or live
+    /// object holds keeps its own. Art of a symbol instance or placed document that has wrap objects
+    /// inside and no options itself goes without the options, which would stop those objects from
+    /// moving type. Options that the art itself has are replaced, and what it holds keeps its own. An
+    /// object whose outline is over [`crate::text::MAX_TAKEN_WRAP`] and larger than that of `from` has none,
+    /// not even options it held already, and its parts lose their copies in the same way. Nothing
+    /// changes when `from` has no text wrap.
+    pub fn take_text_wrap(&mut self, from: &Node) {
+        if from.extras().wrap.is_none() {
+            return;
+        }
+        let size = crate::text::wrap_outline_units(self);
+        let too_large = size > crate::text::MAX_TAKEN_WRAP && size > crate::text::wrap_outline_units(from);
+        match from.kind {
+            NodeKind::Path { .. } | NodeKind::Compound { .. } | NodeKind::Text(_) | NodeKind::Image(_) | NodeKind::Mesh(_) => {
+                if self.holds_text_wrap() {
+                    self.clear_text_wrap();
+                }
+            }
+            NodeKind::SymbolInstance { .. } | NodeKind::PlacedDocument(_) if self.extras().wrap.is_none() && self.holds_text_wrap() => return,
+            _ => {}
+        }
+        self.extras_mut().wrap = from.extras().wrap.filter(|_| !too_large);
+    }
+
+    /// Does this object or anything in it have text wrap options?
+    fn holds_text_wrap(&self) -> bool {
+        self.extras().wrap.is_some() || self.children().into_iter().flatten().any(|c| c.holds_text_wrap())
+    }
+
+    /// Take the text wrap options off this object and everything in it.
+    fn clear_text_wrap(&mut self) {
+        if self.extras().wrap.is_some() {
+            self.extras_mut().wrap = None;
+        }
+        for c in self.children_mut().into_iter().flatten() {
+            std::sync::Arc::make_mut(c).clear_text_wrap();
+        }
     }
 
     /// The live shape of a path object, if it is one.
