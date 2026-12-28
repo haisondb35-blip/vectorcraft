@@ -42,8 +42,8 @@ pub mod ai_enlarge;
 pub mod apple_events;
 pub mod application_frame;
 pub mod artcraft_account;
-pub mod assistant;
 pub mod artcraft_generate;
+pub mod assistant;
 pub mod autosave;
 pub mod background;
 mod brand;
@@ -260,7 +260,7 @@ pub struct VectorcraftApp {
     /// Window > Claude: the assistant pane is shown.
     pub assistant_open: bool,
     /// The assistant pane: the conversation, the assistant it runs and its control channel.
-    pub assistant: assistant::Assistant,
+    pub assistant: Box<assistant::Assistant>,
     /// The control channel's requests and their replies, while the host opened one.
     pub(crate) channel: Option<ControlChannel>,
     /// The Claude pane's own channel (the assistant starts its server on a free port with its own

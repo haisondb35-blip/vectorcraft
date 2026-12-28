@@ -50,3 +50,6 @@ help.discord
 help.github
 help.safeMode
 help.website
+
+reason: the assistant pane toggle, which has no drawing yet
+window.claude

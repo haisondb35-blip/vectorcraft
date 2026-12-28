@@ -296,7 +296,7 @@ impl VectorcraftApp {
             clipboard_publishing: Default::default(),
             pending_url: None,
             assistant_open: false,
-            assistant: crate::assistant::Assistant::default(),
+            assistant: Box::default(),
             assistant_channel: None,
             assistant_deferred: None,
             titlebar_from_env: false,
