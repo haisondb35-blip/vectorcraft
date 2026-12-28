@@ -16,7 +16,9 @@ use vectorcraft_doc::{AppearanceItem, Document, GraphDesign, Node, NodeId, NodeK
 use vectorcraft_render::effects;
 
 use crate::cmd::effectcmd::has_seeded_frame;
-use crate::cmd::flatten::{Clips, LayersShow, LiveClipWork, clips_by, holds_graphics, in_clipping_path, needs_graphics_art, outline_text_in_place};
+use crate::cmd::flatten::{
+    Clips, LayersShow, LiveClipWork, clips_by, holds_graphics, in_clipping_path, needs_graphics_art, outline_text_in_place, painted_clipping_piece,
+};
 use crate::cmd::graph::holds_total;
 
 /// The paths, in a symbol's art, of the objects that an instance changes, each with whether one
@@ -312,12 +314,17 @@ impl TypeOutliner {
     /// among them that stayed type, as past the limit on their art.
     fn outline(&mut self, doc: &mut Document, texts: &[NodeId]) -> HashSet<NodeId> {
         let mut stayed = HashSet::new();
+        let outlined: HashSet<_> = texts.iter().copied().collect();
         for text in texts {
-            let stays = match outline_text_in_place(doc, *text, &mut self.work, &|_| {}) {
+            let stays = match outline_text_in_place(doc, *text, &mut self.work, &|id| outlined.contains(&id), &|_| {}) {
                 // Type with inline graphics past the limit on their art, which draws another way with
                 // instances of them: what clipping type paints, or the type itself.
                 Ok(Some(out)) => out.painted.iter().any(holds_graphics),
-                Ok(None) => doc.node(*text).is_some_and(holds_graphics),
+                Ok(None) => {
+                    let left = doc.node(*text);
+                    self.held |= left.is_some_and(is_type) && painted_clipping_piece(doc, *text);
+                    left.is_some_and(holds_graphics)
+                }
                 Err(_) => {
                     self.too_many = true;
                     false
@@ -615,7 +622,8 @@ struct Wraps {
     /// The area type that can go around objects with a text wrap, that of layers and groups, bottom
     /// first.
     flows: Vec<NodeId>,
-    /// The type that shapes a text wrap, each with the part of `flows` below the wrap in its layer.
+    /// The type that shapes a text wrap, each with the part of `flows` below the wrap in its layer or
+    /// in the innermost group around it that has a text wrap.
     /// Objects of a file can share an id, so an id can be here more than once.
     shaping: Vec<(NodeId, Range<usize>)>,
 }
@@ -636,10 +644,16 @@ impl Wraps {
         wraps
     }
 
-    /// Add those of `n`, in a layer whose area type starts at `first`.
+    /// Add those of `n`, in a layer or a group with a text wrap whose area type starts at `first`.
     fn add(&mut self, n: &Node, first: usize) {
         if n.extras().wrap.is_some() && !n.is_layer() {
             self.shape(n, first);
+            // Area type in a group with a text wrap goes around the objects of the group, and the type
+            // below the group goes around the group alone.
+            if let NodeKind::Group { children, .. } = &n.kind {
+                let inside = self.flows.len();
+                children.iter().for_each(|c| self.add(c, inside));
+            }
             return;
         }
         match &n.kind {
@@ -730,7 +744,7 @@ fn types(n: &Node, around: Around, used: Use, random: &HashSet<String>, out: &mu
     }
     // The effects of a fill or stroke work on type as one shape, and on each piece of its outlines
     // (such as those of a run of another color) by itself.
-    let painted_with_effects = |item: &AppearanceItem| effects::paints(item) && item.effects().iter().any(|e| e.visible);
+    let painted_with_effects = |item: &AppearanceItem| effects::draws(item) && item.effects().iter().any(|e| e.visible);
     let fits = n.appearance.has_unplaced_gradient()
         || effects::has_geometry(&n.appearance.effects)
         || effects::has_crop_marks(n)

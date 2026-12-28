@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use vectorcraft_doc::{Document, Node, NodeId, NodeKind};
 use vectorcraft_testkit::ai;
-use vectorcraft_testkit::pdf::{PdfPage, first_extra, pdf_with};
+use vectorcraft_testkit::pdf::{PdfPage, first_extra, pdf_with, pdf_with_catalog};
 
 use super::*;
 
@@ -351,8 +351,22 @@ fn a_restored_ai_file_opens_on_the_artboard_active_when_saved() {
     let r = open(&mut s, "again.ai", &bytes, json!({})).unwrap();
     assert_eq!(r["restored"], json!(true), "{r}");
     assert_eq!(s.doc().unwrap().doc.opened_artboard, Some(7), "{r}");
-    // A restored file reads the editing copy only for its active artboard. A copy
-    // that fits the layer allowance alone must not get that allowance for this lookup.
+    // The embedded document's description says the artboard: the editing copy isn't unpacked.
+    let decodes = |bytes: &[u8]| {
+        let before = vectorcraft_eps::ai_decodes();
+        let loaded = load_with("again.ai", bytes, &LoadOptions::default()).unwrap();
+        assert!(loaded.restored);
+        (vectorcraft_eps::ai_decodes() - before, loaded.doc.opened_artboard)
+    };
+    assert_eq!(decodes(&bytes), (0, Some(7)));
+    // A file from before it did is restored on the artboard its editing copy names.
+    let said = b"; active artboard 1";
+    let at = bytes.windows(said.len()).position(|w| w == said).unwrap();
+    let mut bytes = bytes;
+    bytes[at..at + said.len()].fill(b' ');
+    assert_eq!(decodes(&bytes), (1, Some(7)));
+    // That one is unpacked only for its active artboard. A copy that fits the layer allowance alone
+    // must not get that allowance for this lookup.
     let pdf = vectorcraft_pdf::open_pdf(&bytes, None).unwrap();
     let size = vectorcraft_eps::AiLayers::read_data(&pdf).unwrap().unwrap().len() as u64;
     vectorcraft_eps::with_ai_decode_limits(size - 1, size, || {
@@ -374,6 +388,46 @@ fn a_restored_ai_file_opens_on_the_artboard_active_when_saved() {
     let r = open(&mut s, "again.ai", &bytes, json!({})).unwrap();
     assert_eq!(r["restored"], json!(true), "{r}");
     assert_eq!(s.doc().unwrap().doc.opened_artboard, None, "{r}");
+}
+
+/// A PDF that carries both its VectorCraft document and an editing copy for other apps (its art
+/// reaches past the page) is opened, inspected and placed without unpacking the copy, and opens on
+/// the artboard that was active. An older file, whose description doesn't say which one was, opens on
+/// it too, and has the copy unpacked only where there are artboards to choose from.
+#[test]
+fn a_pdf_with_its_document_is_read_without_its_editing_copy() {
+    for (artboards, active) in [(1, 0), (3, 0), (3, 2)] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 60, "height": 40, "artboards": artboards})).unwrap();
+        s.execute("shape.rectangle", &json!({"x": -500, "y": 10, "width": 600, "height": 20})).unwrap();
+        let mut doc = (*s.doc().unwrap().doc).clone();
+        doc.opened_artboard = (active > 0).then(|| doc.artboards[active].id);
+        let opened = doc.opened_artboard;
+        s.add_document(doc, None);
+        let v = s.execute("document.exportPdf", &json!({})).unwrap();
+        let bytes = vectorcraft_format::base64_decode(v["dataBase64"].as_str().unwrap()).unwrap();
+        assert!(vectorcraft_pdf::illustrator_data(&bytes, None).is_some(), "the file has an editing copy");
+        assert_eq!(vectorcraft_pdf::editing(&bytes).unwrap().active_artboard, Some(active));
+        let before = vectorcraft_eps::ai_decodes();
+        let r = open(&mut s, "art.pdf", &bytes, json!({})).unwrap();
+        assert_eq!(r["restored"], json!(true), "{r}");
+        assert_eq!(s.doc().unwrap().doc.opened_artboard, opened, "{artboards} artboards, {active} active");
+        let data = vectorcraft_format::base64_encode(&bytes);
+        s.execute("document.pdfInfo", &json!({"name": "art.pdf", "dataBase64": data, "thumbnail": 1})).unwrap();
+        s.execute("file.place", &json!({"name": "art.pdf", "dataBase64": data, "link": false})).unwrap();
+        assert_eq!(vectorcraft_eps::ai_decodes() - before, 0, "{artboards} artboards, {active} active");
+
+        let said = format!("; active artboard {active}");
+        let at = bytes.windows(said.len()).position(|w| w == said.as_bytes()).unwrap();
+        let mut older = bytes.clone();
+        older[at..at + said.len()].fill(b' ');
+        assert_eq!(vectorcraft_pdf::editing(&older).unwrap().active_artboard, None);
+        let before = vectorcraft_eps::ai_decodes();
+        let loaded = load_with("older.pdf", &older, &LoadOptions::default()).unwrap();
+        assert!(loaded.restored);
+        assert_eq!(loaded.doc.opened_artboard, opened, "{artboards} artboards, {active} active, no note");
+        assert_eq!(vectorcraft_eps::ai_decodes() - before, usize::from(artboards > 1), "{artboards} artboards, no note");
+    }
 }
 
 #[test]
@@ -1327,6 +1381,44 @@ fn a_pdfs_art_past_the_page_opens_whole_from_its_editing_data() {
     let r = open(&mut s, "past.pdf", &file, json!({"editingData": false})).unwrap();
     assert_eq!(r["warnings"], json!([vectorcraft_pdf::PAST_PAGE_NOTE]), "{r}");
     assert!(s.doc().unwrap().doc.art_bounds().is_some_and(|b| b.x1 < 200.5));
+}
+
+/// The warning that overlapping art of layers painted in turns may be stacked in another order is of the
+/// PDF part's layers: a `.ai` whose editing data gives its layers opens without it.
+#[test]
+fn layers_painted_in_turns_warn_only_without_the_editing_data() {
+    let rects = [10.0, 30.0, 50.0].map(|x| format!("0 g\n{}f\n", ai::rect(x, 20.0, x + 30.0, 50.0)));
+    let data = ai::editing_data(200.0, 100.0, &ai::layer("Art", &rects.concat()));
+    let first = first_extra(1);
+    let page = PdfPage {
+        resources: format!("/Properties << /MC0 {first} 0 R /MC1 {} 0 R >>", first + 1),
+        entries: format!("/PieceInfo << /Illustrator << /Private << /AIPrivateData1 {} 0 R /NumBlock 1 >> >> >>", first + 2),
+        ..PdfPage::new(
+            200.0,
+            100.0,
+            "/OC /MC0 BDC 0 g 10 20 30 30 re f EMC /OC /MC1 BDC 0 g 30 20 30 30 re f EMC /OC /MC0 BDC 0 g 50 20 30 30 re f EMC",
+        )
+    };
+    let catalog = format!("/OCProperties << /OCGs [{first} 0 R {} 0 R] /D << >> >> ", first + 1);
+    let stream = format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len());
+    let file = pdf_with_catalog(&[page], &["<< /Type /OCG /Name (Under) >>", "<< /Type /OCG /Name (Over) >>", &stream], &catalog, None);
+    let mut s = Session::new();
+    for (editing, layers, notes) in [(true, vec!["Art"], 0), (false, vec!["Under", "Over"], 1)] {
+        let r = open(&mut s, "turns.ai", &file, json!({"editingData": editing})).unwrap();
+        assert_eq!(names(&s.doc().unwrap().doc.layers), layers, "{r}");
+        let warnings = r["warnings"].as_array().unwrap();
+        let told = warnings.iter().filter(|w| w.as_str().is_some_and(vectorcraft_pdf::is_layer_order_note)).count();
+        assert_eq!(told, notes, "{r}");
+    }
+    // Written over the file, the document would lose the order the page paints in.
+    let path = std::env::temp_dir().join(format!("vc-aiturns-{}.ai", std::process::id()));
+    std::fs::write(&path, &file).unwrap();
+    let path = path.to_string_lossy().to_string();
+    s.execute("document.open", &json!({"path": path, "editingData": false})).unwrap();
+    let e = s.execute("document.export", &json!({"path": path})).unwrap_err().to_string();
+    assert!(e.contains("paints some layers in turns"), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), file);
+    std::fs::remove_file(&path).ok();
 }
 
 /// A `.ai` or a PDF whose editing data can't be decompressed opens from its PDF part with a note

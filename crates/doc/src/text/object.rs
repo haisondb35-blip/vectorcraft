@@ -5,7 +5,7 @@ use super::fragment::round_drawn_length;
 use super::para_style::{JustificationOptions, ParaStyle};
 use super::runs::{RubySpan, TextKind, TextRun, TypeAntiAlias, move_anchors, reverse_from_end};
 use super::tabs_lists::{ListCounts, ParaList};
-use super::{Affine, Paint, PathData, Point, Rect, TextObject, TextStyleScale, Vec2};
+use super::{Affine, Paint, PathData, Point, PolytonicEnds, Rect, TextObject, TextStyleScale, Vec2};
 use crate::appearance::stroke_paint_bounds;
 use vectorcraft_color::GradientKind;
 
@@ -229,6 +229,7 @@ impl TextObject {
             paras: Vec::new(),
             first_para_continues: false,
             first_para_lead: None,
+            polytonic_ends: PolytonicEnds::default(),
             area: AreaOptions::default(),
             path_effect: PathEffect::default(),
             path_align: PathAlign::default(),
@@ -245,6 +246,7 @@ impl TextObject {
             source_lines: None,
             list_level_counts: Vec::new(),
             type_path_paint: None,
+            fitted: None,
             cached_bounds: None,
             cached_baselines: Vec::new(),
             cached_ink: None,
@@ -627,20 +629,24 @@ impl TextObject {
             .fold(0.0, f64::max)
     }
     /// Returns the horizontal and vertical margins of the character strokes of type drawn through
-    /// `h`, around the projection of its flat bounds. Under a transform that is not a similarity,
+    /// `h`, around the box it is drawn in there. Under a transform that is not a similarity,
     /// the canvas outlines the strokes in flat space and projects them with the glyphs, so a
     /// projection that enlarges them widens the margins past [`Self::outlined_char_stroke_outset`].
     /// Under a similarity, the margins are that outset. Contour distances stay in document units.
     pub(crate) fn projected_char_stroke_outsets(&self, h: &craft_geom::Homography) -> Vec2 {
         let margin = self.outlined_char_stroke_outset();
         let start = Vec2::new(margin, margin);
-        let Some(flat) = self.bounds().filter(|_| !is_similarity(self.xf)) else { return start };
-        let Some(drawn) = h.map_rect_bbox(flat) else { return start };
+        if is_similarity(self.xf) {
+            return start;
+        }
+        // Measuring the corners walks the whole frame or path, so every run takes the same ones.
+        let Some(corners) = self.flat_corners() else { return start };
+        let Some(drawn) = box_through(corners, h, Vec2::ZERO) else { return start };
         let [a, b, c, d, ..] = self.xf.as_coeffs();
         let (sx, sy) = (a.hypot(c), b.hypot(d));
         self.runs.iter().filter(|r| r.style.has_stroke()).fold(start, |acc, r| {
             let w = r.style.stroke_weight_outset();
-            let Some(reach) = h.map_rect_bbox(flat.inflate(w * sx, w * sy)) else { return acc };
+            let Some(reach) = box_through(corners, h, Vec2::new(w * sx, w * sy)) else { return acc };
             let contour = r.style.stroke.contour_outset();
             Vec2::new(
                 acc.x.max((drawn.x0 - reach.x0).max(reach.x1 - drawn.x1) + contour),
@@ -695,8 +701,17 @@ impl TextObject {
         let [a, b, c, d, ..] = self.xf.as_coeffs();
         reach * (a.abs() + c.abs()).max(b.abs() + d.abs())
     }
+    /// Text that follows a path ([`Self::fitted`]) keeps its distance from it at the transform's
+    /// average scale (the square root of its area scale).
     pub fn transform(&mut self, a: Affine) {
         self.xf = a * self.xf;
+        let scale = a.determinant().abs().sqrt();
+        if let Some(fitted) = &mut self.fitted
+            && scale.is_finite()
+            && scale > 0.0
+        {
+            fitted.distance *= scale;
+        }
     }
     /// Type on a path's path in document space; None for other type.
     pub fn type_path(&self) -> Option<PathData> {
@@ -722,6 +737,11 @@ impl TextObject {
             *start = 1.0 - e;
             *end = (s > 1e-9).then_some(1.0 - s);
         }
+        // The type path stays where it is, now on the other side of the letters.
+        if let Some(fitted) = &mut self.fitted {
+            fitted.reversed = !fitted.reversed;
+            fitted.distance = -fitted.distance;
+        }
         true
     }
     /// Area type's frame (the type area) in document space; None for other type.
@@ -736,13 +756,25 @@ impl TextObject {
     pub fn type_path_outline(&self) -> Option<PathData> {
         self.area_frame().or_else(|| self.type_path())
     }
-    /// The type path's own fills and strokes ([`Self::type_path_paint`]) when one of them has paint:
-    /// None for point type, and for a type path whose fills and strokes have none.
+    /// The type path's stored appearance ([`Self::type_path_paint`]) when one of its fills and strokes
+    /// has paint or the path has a visible object effect that draws without paint: Crop Marks, one that
+    /// makes pixels ([`crate::Effect::paints_without_input`]) or a plug-in, which can paint its own art.
+    /// None for point type, and for any other type path. Under a
+    /// [`MarkedFramesLeftOut`](crate::marks::MarkedFramesLeftOut), a path with visible Crop Marks counts
+    /// only when a fill, a stroke or another effect of it draws.
     pub fn type_path_appearance(&self) -> Option<&crate::Appearance> {
         if matches!(self.kind, TextKind::Point) {
             return None;
         }
-        self.type_path_paint.as_deref().filter(|a| a.items.iter().any(|i| !i.paint().is_none()))
+        self.type_path_paint.as_deref().filter(|a| {
+            if a.effects.iter().any(|e| e.paints_without_input() || (e.visible && e.id.starts_with("plugin."))) {
+                true
+            } else if a.has_crop_marks() {
+                !crate::marks::MarkedFramesLeftOut::on() || a.has_visible_fill() || a.painted_strokes().any(|s| s.width > 0.0)
+            } else {
+                a.items.iter().any(|i| !i.paint().is_none())
+            }
+        })
     }
     /// How far the type path's strokes paint past it, in document space (0 without any).
     pub fn type_path_outset(&self) -> f64 {
@@ -823,11 +855,16 @@ impl TextObject {
     /// fractions of the path. False, changing nothing, for other type, a degenerate `xf` or a path
     /// that would not be finite.
     pub fn set_type_path(&mut self, path: &PathData) -> bool {
-        matches!(self.kind, TextKind::OnPath { .. })
-            && self.reshape_local(|frame, to_text| {
-                *frame = path.transformed(to_text);
-                true
-            })
+        matches!(self.kind, TextKind::OnPath { .. }) && self.set_type_path_outline(path)
+    }
+    /// Replace the type path ([`Self::type_path_outline`]) of area type or type on a path with
+    /// `path`, given in document space. False, changing nothing, for point type, a degenerate `xf`
+    /// or a path that would not be finite.
+    pub fn set_type_path_outline(&mut self, path: &PathData) -> bool {
+        self.reshape_local(|frame, to_text| {
+            *frame = path.transformed(to_text);
+            true
+        })
     }
     /// Edit a copy of the area frame with `f` (given the document → text space map) and keep it
     /// when `f` succeeds and the result is finite.
@@ -868,6 +905,36 @@ impl TextObject {
     /// gradient fits, as the renderers lay it out.
     pub fn local_bounds(&self) -> Rect {
         self.cached_bounds.unwrap_or_else(|| self.estimate_bounds())
+    }
+    /// The corners in document space of the type's own box, turned, slanted or mirrored with it: the
+    /// layout of point type ([`Self::local_bounds`]), or the box in text space of area type's frame or
+    /// of the path of type on a path. They are the box's top left, top right, bottom right and bottom
+    /// left in text space, in that order. `None` when the frame or path has no points.
+    pub fn placed_corners(&self) -> Option<[Point; 4]> {
+        let b = match &self.kind {
+            TextKind::Point => self.local_bounds(),
+            TextKind::Area { frame: path } | TextKind::OnPath { path, .. } => path.bounds()?,
+        };
+        Some([(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| self.xf * Point::new(x, y)))
+    }
+    /// The corners on the flat page of the box that type in perspective is measured by: its own box
+    /// ([`Self::placed_corners`]), or its upright bounds ([`Self::bounds`]) when the empty corners of a
+    /// turned round frame's or curved path's own box stand out of them, and when that of a straight path
+    /// is a line. `None` for type without bounds.
+    pub fn flat_corners(&self) -> Option<[Point; 4]> {
+        let (b, own) = (self.bounds()?, self.placed_corners()?);
+        // The bounds and the corners of one box differ by the rounding of their coordinates.
+        let far = [b.x0, b.y0, b.x1, b.y1].into_iter().fold(1.0_f64, |far, v| far.max(v.abs()));
+        let held = b.inflate(1e-9 * far, 1e-9 * far);
+        let upright = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(Point::from);
+        let line = (own[1] - own[0]).cross(own[3] - own[0]) == 0.0;
+        Some(if !line && own.iter().all(|p| held.contains(*p)) { own } else { upright })
+    }
+    /// The box on the page of the type drawn through `h`: around the projection of its
+    /// [`Self::flat_corners`]. `None` when one does not project in front of the viewer, and for type
+    /// without bounds.
+    pub fn projected_box(&self, h: &craft_geom::Homography) -> Option<Rect> {
+        box_through(self.flat_corners()?, h, Vec2::ZERO)
     }
     /// The baselines in text space (the layout cache): for point type with none cached, the first
     /// one across [`Self::local_bounds`] (down the first column's centre line for vertical type).
@@ -960,7 +1027,7 @@ impl crate::Document {
 
     /// The character dimensions, indents, paragraph spacing and tab stops of the character and
     /// paragraph styles, kept as [`TextObject::keep_type_values_in_range`] keeps the type's, and a
-    /// null miter limit of a character style as the number type reads it as.
+    /// null miter limit of a style as the number type reads it as.
     fn keep_style_dimensions_in_range(&mut self) {
         // Styles store the attributes they set by their serialized names (a number, or null for
         // Auto leading); a number is rewritten only when it changes.
@@ -1097,6 +1164,13 @@ fn scale_contour(paint: &mut Paint, sx: f64, sy: f64) -> Result<(), &'static str
     }
     g.contour = Some(contour);
     Ok(())
+}
+
+/// The box around the projection through `h` of `corners`, each with margins of `grow` around it on the
+/// flat page. `None` when one does not project in front of the viewer.
+fn box_through(corners: [Point; 4], h: &craft_geom::Homography, grow: Vec2) -> Option<Rect> {
+    let [a, b, c, d] = corners.map(|p| h.map_rect_bbox(Rect::from_points(p, p).inflate(grow.x, grow.y)));
+    Some(a?.union(b?).union(c?).union(d?))
 }
 
 /// `path.transformed(xf).bounds()`, measured segment by segment without copying the path. As there, a

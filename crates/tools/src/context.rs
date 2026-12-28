@@ -1,3 +1,5 @@
+use craft_geom::Rect;
+
 use super::{Document, NodeId, Paint, Point, Selection, Unit, Vec2, distort, guides, select, xform};
 
 /// Which objects a Selection-tool marquee reaches before E reverses its rule for this drag.
@@ -15,6 +17,9 @@ pub enum MarqueeMode {
 pub struct PaintDefaults {
     pub fill: Paint,
     pub stroke: Paint,
+    /// The shape that the swatches chosen as `fill` and `stroke` give their gradients, and whether
+    /// they are pattern swatches ([`PaintDefaults::swatch_place`]).
+    pub places: super::SwatchPlaces,
     pub stroke_width: f64,
     /// The appearance new art takes (stroke options, more fills and strokes, effects), its top
     /// fill and stroke repainted with `fill`, `stroke` and `stroke_width`; `None`: one plain fill
@@ -238,6 +243,10 @@ pub struct ToolContext<'a> {
     /// Works out the selection [`crate::Action::Cancel`] brings back: the one the open interaction
     /// began with, without the guides and slices locked or hidden since. None while none is open.
     pub cancel_selection: Option<&'a dyn Fn() -> Selection>,
+    /// The bounds Fit to Selected Art fits an artboard to for one object, with its brush art and
+    /// effects: what a click of the Artboard tool on it fits. Without it the tool goes by the
+    /// object's visual bounds.
+    pub fit_bounds: Option<&'a dyn Fn(NodeId) -> Option<Rect>>,
     /// Screen pixels per document point.
     pub zoom: f64,
     /// Selection-tool marquee rule; other selection tools keep their own rules.
@@ -340,6 +349,12 @@ pub struct ToolContext<'a> {
     /// selected as an object (not inside a selected group) by the ink of its glyphs
     /// ([`vectorcraft_effects::preview::Measure`]).
     pub glyph_bounds: bool,
+    /// General → Keep Bounding Box Square to the Page: the bounding box, its handles and the axes
+    /// of the tools that follow it are square to the page, also for objects that keep an angle
+    /// after a rotation ([`vectorcraft_doc::Node::bbox_angle`]).
+    pub square_box: bool,
+    /// The selection box measured from the pending preview for the tool's overlays.
+    pub deferred_box: Option<vectorcraft_doc::OrientedBox>,
     /// The session's memo of the selection tools' measurements for the document as it is
     /// ([`select::PreviewMemo`]); without one they measure on every call.
     pub preview_memo: Option<&'a select::PreviewMemo>,
@@ -373,7 +388,7 @@ pub struct ToolContext<'a> {
     /// Selection & Anchor Display → Select Paths Edited with Width Tool (off by default): on,
     /// modifying an unselected path's variable-width stroke with the Width tool selects it.
     pub select_width_edited_paths: bool,
-    /// Selection & Anchor Display → Show a Start Arrow with the Width Tool (off by default): on, the
+    /// Control bar with the Width tool → Start Arrow (off by default): on, the
     /// Width tool shows a triangle beside each closed subpath of a selected or hovered stroke with a
     /// width profile, which drags where the profile starts.
     pub width_start_arrow: bool,
@@ -403,7 +418,7 @@ pub struct ToolContext<'a> {
     /// General → Double-Click Adds Anchor Points: a plain double-click on a path segment with Direct
     /// Selection adds an anchor there.
     pub double_click_adds_anchor: bool,
-    /// General → Paintbrush Click Draws a Dot: a Paintbrush click that does not drag, with no named
+    /// Paintbrush Tool Options → Paintbrush Click Draws a Dot: a Paintbrush click that does not drag, with no named
     /// brush, draws a dot at the click (`path.freehand` with `dot: true`).
     pub paintbrush_click_dot: bool,
     /// Selection & Anchor Display → Command Click to Select Objects Behind: once a Cmd/Ctrl press

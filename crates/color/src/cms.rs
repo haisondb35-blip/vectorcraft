@@ -182,6 +182,9 @@ pub enum CmsError {
     UnknownProfile(String),
     #[error("invalid ICC profile: {0}")]
     BadProfile(String),
+    /// A sound profile whose lookup tables hold more values than a transform is built from.
+    #[error("invalid ICC profile: its lookup tables are too large")]
+    LargeTables,
     #[error("unsupported: {0}")]
     Unsupported(String),
     #[error("cannot read profile: {0}")]
@@ -1809,6 +1812,10 @@ pub struct ProofSetup {
     /// spot swatch names). `None` = normal composite proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub separations: Option<Vec<String>>,
+    /// Separations Preview shows every plate of the document drawn, whatever names `separations`
+    /// lists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_plate: bool,
 }
 
 /// Process plate names in order.

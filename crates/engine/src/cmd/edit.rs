@@ -1,6 +1,7 @@
 //! File (document-level) and Edit commands, plus document queries.
 
 use crate::swatch_state::Delivery;
+pub(super) use vectorcraft_flatten::placed::pasted_frame_ids;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -510,8 +511,10 @@ fn doc_compare(s: &mut Session, p: &Value) -> Result<Value> {
     // As a PNG export draws it (linked images and placed documents from their files, not the
     // previews saved for them, the artboard's color behind the art and no editing layer), with the
     // notes it gives.
-    let (rendered, warnings) =
-        super::rasterfx::with_png_export_warnings(doc, artboard, |full| vectorcraft_render::Renderer::new().render(full, iw, ih, view, &opts));
+    let base = super::links::LinkBase::of(s.doc()?);
+    let (rendered, warnings) = super::rasterfx::with_png_export_warnings(doc, base, artboard, None, |full| {
+        vectorcraft_render::Renderer::new().render(full, iw, ih, view, &opts)
+    });
     // A canceled render stops drawing: the picture is not whole.
     vectorcraft_doc::cancel::check()?;
     let rendered = rendered.to_straight();
@@ -1151,6 +1154,7 @@ fn new_document_from_state(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let mut doc = Document::clone(chosen.as_ref().unwrap_or(&st.doc));
     let (imported_from, import_losses, opened_by) = (st.imported_from.clone(), st.import_losses.clone(), st.opened_by.clone());
+    let (also_imported_from, other_losses) = (st.also_imported_from.clone(), st.other_losses.clone());
     let base = super::links::LinkBase::of(st);
     if base.doc.is_some() {
         // Files are looked for within the asking caller's roots, else within those of the caller that opened the source.
@@ -1174,7 +1178,9 @@ fn new_document_from_state(s: &mut Session, p: &Value) -> Result<Value> {
     let i = s.add_document(doc, None);
     let st = s.doc_mut()?;
     st.imported_from = imported_from;
+    st.also_imported_from = also_imported_from;
     st.import_losses = import_losses;
+    st.other_losses = other_losses;
     st.links_from = links_from;
     st.opened_by = st.opened_by.take().or(opened_by);
     st.mark_unsaved();
@@ -1319,6 +1325,37 @@ pub(crate) fn roots_in_paint_order(doc: &Document, ids: &[NodeId]) -> Vec<NodeId
     roots_placed(doc, ids, &paths, |_, _| false)
 }
 
+/// The error for object `id`, named in the ids of `cmd`, which edits only objects that are visible, unlocked and not on
+/// a locked artboard ([`Document::is_editable`]).
+pub(crate) fn not_editable(cmd: &str, id: NodeId) -> EngineError {
+    bad(cmd, format!("object {} is hidden or locked, or on a locked artboard", id.0))
+}
+
+/// An error ([`not_editable`]) when one of `ids`, which a caller names for `cmd`, is in `doc` and can't be edited.
+pub(crate) fn check_editable(doc: &Document, ids: &[NodeId], cmd: &str) -> Result<()> {
+    let editable = doc.editable();
+    match ids.iter().find(|id| doc.node(**id).is_some() && !editable(**id)) {
+        Some(id) => Err(not_editable(cmd, *id)),
+        None => Ok(()),
+    }
+}
+
+/// [`check_editable`] of `targets`, the objects `cmd` acts on, when its params `p` name objects. Objects taken from the
+/// selection are not checked.
+pub(crate) fn check_named_editable(s: &Session, p: &Value, targets: &[NodeId], cmd: &str) -> Result<()> {
+    if super::named_ids(p)?.is_some() { check_editable(&s.doc()?.doc, targets, cmd) } else { Ok(()) }
+}
+
+/// [`roots_in_paint_order`] of the objects that a caller names in `ids` for `cmd`, a command that takes them out of
+/// their places to make a new object: an error when one of them can't be edited. An object listed with one that holds it
+/// is not checked, since it goes along with that one. Layers are not objects, so an object listed with its layer is
+/// checked.
+pub(crate) fn editable_roots(doc: &Document, ids: &[NodeId], cmd: &str) -> Result<Vec<NodeId>> {
+    let objects = ids.iter().copied().filter(|id| doc.node(*id).is_some_and(|n| !n.is_layer())).collect();
+    check_editable(doc, &outermost(doc, objects), cmd)?;
+    Ok(roots_in_paint_order(doc, ids))
+}
+
 /// [`roots_of`]; a compound path's member listed stays itself when `keep_member` holds for the
 /// compound's id or the member's id.
 fn roots_within(doc: &Document, ids: Vec<NodeId>, keep_member: impl Fn(NodeId, NodeId) -> bool) -> Vec<NodeId> {
@@ -1329,6 +1366,28 @@ fn roots_within(doc: &Document, ids: Vec<NodeId>, keep_member: impl Fn(NodeId, N
 
 /// [`roots_within`] with `paths`, the places of `ids` in `doc`'s tree, found already.
 fn roots_placed(doc: &Document, ids: Vec<NodeId>, paths: &HashMap<NodeId, Vec<usize>>, keep_member: impl Fn(NodeId, NodeId) -> bool) -> Vec<NodeId> {
+    without_inner(doc, compounds_placed(doc, ids, paths, keep_member))
+        .filter(|(_, path)| path.as_deref().and_then(|p| doc.node_at(p)).is_some_and(|n| !n.is_layer()))
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The objects and layers of `ids` that are in `doc`, each once, in paint order, less those whose
+/// ancestor is also listed. A compound path's member stands for its compound, as in [`roots_of`],
+/// which drops the layers.
+pub(crate) fn outermost_in_paint_order(doc: &Document, ids: &[NodeId]) -> Vec<NodeId> {
+    let (ids, paths) = placed_in_paint_order(doc, ids);
+    without_inner(doc, compounds_placed(doc, ids, &paths, |_, _| false)).map(|(id, _)| id).collect()
+}
+
+/// `ids` with their places among `paths`, less an id that repeats the one before it. A compound
+/// path's member is its compound unless `keep_member` holds for the compound's id and the member's.
+fn compounds_placed(
+    doc: &Document,
+    ids: Vec<NodeId>,
+    paths: &HashMap<NodeId, Vec<usize>>,
+    keep_member: impl Fn(NodeId, NodeId) -> bool,
+) -> Vec<(NodeId, Option<Vec<usize>>)> {
     // A compound-path member acts as its compound (compounds are one object).
     let mut sel: Vec<(NodeId, Option<Vec<usize>>)> = ids
         .into_iter()
@@ -1342,10 +1401,7 @@ fn roots_placed(doc: &Document, ids: Vec<NodeId>, paths: &HashMap<NodeId, Vec<us
         })
         .collect();
     sel.dedup_by_key(|(id, _)| *id);
-    without_inner(doc, sel)
-        .filter(|(_, path)| path.as_deref().and_then(|p| doc.node_at(p)).is_some_and(|n| !n.is_layer()))
-        .map(|(id, _)| id)
-        .collect()
+    sel
 }
 
 /// `ids` in the order given, less those whose ancestor is also listed: an object listed with a
@@ -1891,22 +1947,22 @@ fn paste(s: &mut Session, p: &Value, mode: PasteMode) -> Result<Value> {
     };
     let mut r = paste_clip(s, p, mode, converted.as_ref().unwrap_or(pasted), &choices);
     // What reading another app's art left out, and what its bitmap leaves out here.
-    let mut notes: Vec<String> = clip.read_warnings.iter().cloned().chain(notes).collect();
+    let notes: Vec<String> = clip.read_warnings.iter().cloned().chain(notes).collect();
     s.clipboard = clip;
     if let Ok(v) = &mut r {
         report_paste_profiles(v, report);
-        // The read and the paste both bind the fonts a file carries, and warn alike.
-        if let Some(own) = v["warnings"].as_array() {
-            notes.retain(|note| !own.iter().any(|w| w == note));
-        }
-        if !notes.is_empty() {
-            match v["warnings"].as_array_mut() {
-                Some(warnings) => warnings.extend(notes.into_iter().map(Value::from)),
-                None => v["warnings"] = json!(notes),
-            }
-        }
+        append_read_warnings(v, notes);
     }
     r
+}
+
+/// Adds `notes`, the warnings of reading the art, to the `warnings` of a paste's `reply`, but for those
+/// it has already: the read and the paste both bind the fonts a file carries, and warn alike.
+fn append_read_warnings(reply: &mut Value, notes: Vec<String>) {
+    if let Some(warnings) = reply["warnings"].as_array_mut() {
+        let new: Vec<Value> = notes.into_iter().map(Value::from).filter(|note| !warnings.contains(note)).collect();
+        warnings.extend(new);
+    }
 }
 
 /// Adds what [`super::colormgmt::paste_profiles`] reported to a paste's `reply`.
@@ -1927,7 +1983,9 @@ pub(crate) fn place_clip(s: &mut Session, clip: &Clipboard, center: craft_geom::
     let choices = SwatchChoices::parse(PasteMode::Library.label(), &json!({}))?;
     let st = s.doc()?;
     let (converted, _) = super::colormgmt::paste_profiles(clip, &st.doc, None, true, clip.source_doc == Some(st.uid));
-    paste_clip(s, &json!({ "center": [center.x, center.y] }), PasteMode::Library, converted.as_ref().unwrap_or(clip), &choices)
+    let mut reply = paste_clip(s, &json!({ "center": [center.x, center.y] }), PasteMode::Library, converted.as_ref().unwrap_or(clip), &choices)?;
+    append_read_warnings(&mut reply, clip.read_warnings.clone());
+    Ok(reply)
 }
 
 /// The artboards Paste in Place, in Front or in Back puts a copy on, in artboard order: `artboard`
@@ -2157,7 +2215,7 @@ fn paste_clip(s: &mut Session, p: &Value, mode: PasteMode, clip: &Clipboard, cho
                     // A cross-document drag carries the graphic's appearance with it,
                     // including the pattern phase, independently of transform-tool settings.
                     // So does art read from another app's data.
-                    c.transform(xf, sc);
+                    move_pasted(&mut c, xf, sc, clip.foreign);
                 }
                 let layer = match remembered.get(k) {
                     Some(Some(Remembered::Layer(l))) => Some(*l),
@@ -2233,15 +2291,19 @@ fn paste_clip(s: &mut Session, p: &Value, mode: PasteMode, clip: &Clipboard, cho
             }
             d.text_threads.extend(copied_threads(&clip.text_threads, &frames));
         }
+        limit_pasted(d, clip, placed.keys().copied().flatten(), &mut new_ids, &mut imported.warnings)?;
         super::intertwine::check_placed(d, &new_ids, mode.label())?;
         for id in &new_ids {
             super::object::keep_compound_aligned(d, *id, vectorcraft_doc::Scaling::default());
         }
         // A pasted graph whose design the document has under the same name draws with the document's,
-        // in the pasted objects and in the art of the symbols the paste added.
+        // as those in the art of the symbols the paste added do already. The pasted instances'
+        // changes to parts that were drawn again there are dropped.
         if !imported.kept_designs.is_empty() {
             super::graph::redraw_with_designs(d, &new_ids, &imported.kept_designs)?;
-            super::graph::redraw_symbols_with_designs(d, &imported.added_symbols, &imported.kept_designs);
+        }
+        for (name, old) in &imported.redrawn_symbols {
+            super::symboledit::follow_art_change(d, name, old);
         }
         // The graphs already in the document that draw with a design the paste added are drawn
         // again with it; the pasted ones already draw with it.
@@ -2286,16 +2348,70 @@ fn paste_clip(s: &mut Session, p: &Value, mode: PasteMode, clip: &Clipboard, cho
     }))
 }
 
-/// Pair source and pasted area text frames before placement changes their parent.
-pub(super) fn pasted_frame_ids(source: &Node, pasted: &Node, frames: &mut HashMap<NodeId, NodeId>) {
-    if matches!(source.kind, NodeKind::Text(_)) && matches!(pasted.kind, NodeKind::Text(_)) {
-        frames.insert(source.id, pasted.id);
+/// Moves pasted object `node` by `xf`. The unlinked opacity masks of art read from another app's data
+/// (`foreign`) move with it, as those of placed art do.
+fn move_pasted(node: &mut Node, xf: Affine, scaling: vectorcraft_doc::Scaling, foreign: bool) {
+    if foreign {
+        vectorcraft_doc::pattern::place_art(node, xf, scaling);
+    } else {
+        node.transform(xf, scaling);
     }
-    if let (Some(source), Some(pasted)) = (source.children(), pasted.children()) {
-        for (source, pasted) in source.iter().zip(pasted) {
-            pasted_frame_ids(source, pasted, frames);
+}
+
+/// Brings the objects `ids`, pasted from `clip` into `parents`, within the caps for nesting when they
+/// were read from another app's data. That art fits in a layer, 2 deep, as it was read. What nests
+/// too deep below that is merged or left out, as Place does, with a warning in `notes`, and `ids`
+/// becomes what is left of the objects. A path whose pattern paint is left out stays, as Place keeps
+/// it. An error when no object is left, or only hidden ones of art that showed. A clipping path counts
+/// as an object when it paints, or when a group or layer around it paints its members.
+fn limit_pasted(
+    d: &mut Document,
+    clip: &Clipboard,
+    parents: impl Iterator<Item = NodeId>,
+    ids: &mut Vec<NodeId>,
+    notes: &mut Vec<String>,
+) -> Result<()> {
+    if !clip.foreign {
+        return Ok(());
+    }
+    for parent in parents {
+        let up = d.ancestry(parent).unwrap_or_default();
+        let depth = up.len() + 1;
+        if !(3..=vectorcraft_doc::MAX_DEPTH).contains(&depth) {
+            continue;
         }
+        let painted = up.iter().filter_map(|id| d.node(*id)).any(|n| n.appearance.paints_members());
+        let all: std::collections::HashSet<NodeId> = ids.iter().copied().collect();
+        // Nothing an object holds fits at the cap: the edit refuses a group there. A compound path
+        // becomes one path.
+        let group =
+            |c: &Arc<Node>| all.contains(&c.id) && !matches!(c.kind, NodeKind::Compound { .. }) && c.children().is_some_and(|held| !held.is_empty());
+        if depth == vectorcraft_doc::MAX_DEPTH && d.node(parent).and_then(Node::children).is_some_and(|held| held.iter().any(group)) {
+            continue;
+        }
+        let held = std::mem::take(d.children_mut(Some(parent))?);
+        let shown = held.iter().any(|c| all.contains(&c.id) && c.visible);
+        let (mut children, mut left, mut changed) = (Vec::with_capacity(held.len()), vec![], false);
+        // Only the pasted objects are limited: the edit refuses a paste that would draw others too deep.
+        for run in held.chunk_by(|a, b| all.contains(&a.id) == all.contains(&b.id)) {
+            let mut run = run.to_vec();
+            if run.first().is_some_and(|c| all.contains(&c.id)) {
+                changed |= d.limit_art_noting(&mut run, depth, notes);
+                left.extend(run.iter().cloned());
+            }
+            children.extend(run);
+        }
+        if changed {
+            if !left.iter().any(|n| (n.visible || !shown) && super::place::holds_art(n, painted)) {
+                return Err(EngineError::Other(crate::TOO_DEEP.into()));
+            }
+            let pasted: std::collections::HashSet<NodeId> = held.iter().map(|c| c.id).filter(|id| all.contains(id)).collect();
+            ids.retain(|id| !pasted.contains(id));
+            ids.extend(left.iter().map(|c| c.id));
+        }
+        *d.children_mut(Some(parent))? = children;
     }
+    Ok(())
 }
 
 /// The threads of `threads` whose every frame `frames` maps to a copy, as threads of the copies

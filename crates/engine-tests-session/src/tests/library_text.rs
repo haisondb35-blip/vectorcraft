@@ -250,6 +250,21 @@ fn a_text_item_goes_into_the_type_object_named() {
     }
 }
 
+/// Text put inline over the end of a paragraph joins the next one to it: the characters that move
+/// take the size of the paragraph style they are then in, and the item's keep their own.
+#[test]
+fn text_placed_inline_leaves_the_rest_in_the_paragraph_style_it_joins() {
+    let (mut s, _) = sale();
+    let id = NodeId(run(&mut s, "text.create", json!({"x": 100, "y": 200, "text": "One\nTwo", "size": 12}))["id"].as_u64().unwrap());
+    run(&mut s, "paraStyle.new", json!({"name": "Body", "attrs": {}, "charAttrs": {"size": 36.0}}));
+    run(&mut s, "paraStyle.apply", json!({"name": "Body", "id": id.0, "start": 0, "end": 3}));
+    let set = |text: &str, size: f64| (text.to_string(), size, None);
+    assert_eq!(look(&obj(&s, id)), [set("One\n", 36.0), set("Two", 12.0)]);
+    run(&mut s, "library.use", json!({"kind": "text", "item": "Sale now", "place": "inline", "id": id.0, "start": 1, "end": 5}));
+    let now = ("now".to_string(), 30.0, Some("Loud"));
+    assert_eq!(look(&obj(&s, id)), [set("O", 36.0), set("Sale ", 20.0), now, set("wo", 36.0)]);
+}
+
 /// Text put inline while typing goes in after what was typed, which stays a step of its own.
 #[test]
 fn text_placed_inline_while_typing_keeps_the_typing() {
@@ -887,6 +902,31 @@ fn an_edited_text_item_is_saved_under_its_new_name() {
     s.set_active(0);
     let placed = placed(&run(&mut s, "library.use", json!({"kind": "text", "item": "Offer"})));
     assert_eq!(obj(&s, placed).plain_text(), "Deal now");
+}
+
+/// A text item that moves to another library while it is open is saved there, under the name it has
+/// there. The other library's item of its old name stays.
+#[test]
+fn an_edited_text_item_is_saved_in_the_library_it_moved_to() {
+    let (mut s, _) = sale();
+    let from = s.libraries.current().unwrap().to_string();
+    let to = run(&mut s, "library.create", json!({"name": "Other"}))["id"].as_str().unwrap().to_string();
+    let other = text(&mut s, "Other sale");
+    run(&mut s, "library.add", json!({"library": to, "kind": "text", "ids": [other.0], "name": "Sale now"}));
+    run(&mut s, "library.editText", json!({"library": from, "item": "Sale now"}));
+    let id = type_object(&s);
+    let moved = run(&mut s, "library.moveItems", json!({"library": from, "items": [{"kind": "text", "item": "Sale now"}], "to": to}));
+    assert_eq!(moved["items"][0]["item"], "Sale now 2");
+    assert!(!s.doc().unwrap().is_dirty(), "the library still holds the text");
+    retype(&mut s, id, 0, 4, "Deals");
+    let r = run(&mut s, "document.save", json!({}));
+    assert_eq!((r["library"].as_str(), &r["item"]), (Some(to.as_str()), &json!("Sale now 2")));
+    s.set_active(0);
+    for (item, want) in [("Sale now", "Other sale"), ("Sale now 2", "Deals now")] {
+        let placed = placed(&run(&mut s, "library.use", json!({"library": to, "kind": "text", "item": item})));
+        assert_eq!(obj(&s, placed).plain_text(), want);
+    }
+    assert_eq!(run(&mut s, "library.editText", json!({"library": to, "item": "Sale now 2"}))["index"], 1, "still the open document");
 }
 
 /// A failed `command.batch` that closed a text item's document and opened another item's puts the

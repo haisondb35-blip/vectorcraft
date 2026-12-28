@@ -920,7 +920,7 @@ fn object_row<'r>(cx: &'r RowCx<'_>) -> ListRow<'r> {
     }
     let fill = match cx.node {
         Some(n) => indicator_paint(cx.app, &n.appearance.fill_paint()),
-        None => indicator_paint(cx.app, &cx.app.session.paint.fill),
+        None => indicator_paint(cx.app, &cx.app.session.paint.shown(true)),
     };
     let row = row.thumb(ThumbSize::Small, move |painter, rect| paint_preview::paint_rect(painter, rect, &fill));
     match cx.node.filter(|_| cx.mix.is_none()).zip(cx.app.session.active()) {
@@ -1401,7 +1401,7 @@ impl ItemSource<RowKey> for StackRows {
 }
 
 /// The first subject's appearance owner, as the `Arc` the document holds.
-fn first_subject(app: &VectorcraftApp) -> Option<std::sync::Arc<Node>> {
+pub(crate) fn first_subject(app: &VectorcraftApp) -> Option<std::sync::Arc<Node>> {
     let st = app.session.active()?;
     // A selected type path lists as a path with its own fill and stroke.
     if st.selection.is_type_paths() {

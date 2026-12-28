@@ -838,6 +838,22 @@ proptest! {
     }
 
     #[test]
+    fn freehand_mutated_shapes_in_text_render_and_export(
+        edits in prop::collection::vec((0usize..4000, any::<u8>()), 0..16),
+        on_path in any::<bool>(),
+    ) {
+        // Version 8 stores its records uncompressed, so an edit changes a record.
+        let mut bytes = vectorcraft_freehand::synth::shapes_in_text(8, on_path, vectorcraft_freehand::synth::ShapeDamage::None);
+        let n = bytes.len().max(1);
+        for (at, b) in edits {
+            if let Some(slot) = bytes.get_mut(at % n) {
+                *slot = b;
+            }
+        }
+        prop_assert_ne!(freehand_artboards("FreeHand mutated shapes in text", &bytes)?, Some(0));
+    }
+
+    #[test]
     fn freehand_mutated_perspective_renders_and_exports(edits in prop::collection::vec((0usize..4000, any::<u8>()), 0..16)) {
         // Version 8 stores its records uncompressed, so an edit changes a record.
         let mut bytes = vectorcraft_freehand::synth::perspective_envelope(8);
@@ -892,6 +908,13 @@ proptest! {
         }
         let bytes = vectorcraft_freehand::synth::placed_image(&file, version);
         prop_assert_eq!(freehand_artboards("FreeHand placed file", &bytes)?, Some(1));
+    }
+
+    // Whatever name and path a linked file has, the drawing around it opens.
+    #[test]
+    fn freehand_linked_files_render_and_export(name in any::<String>(), path in prop::collection::vec(any::<u8>(), 0..64), version in 8u8..=11) {
+        let bytes = vectorcraft_freehand::synth::linked_image(&name, &path, version);
+        prop_assert_eq!(freehand_artboards("FreeHand linked file", &bytes)?, Some(1));
     }
 
     // Tiles of any size and place, from ones too small to draw to ones larger than the page.
@@ -1121,6 +1144,7 @@ fn arb_svg_attr() -> impl Strategy<Value = String> {
         "writing-mode",
         "font-weight",
         "font-variation-settings",
+        "font-feature-settings",
         "text-anchor",
         "side",
         "path",
@@ -1147,7 +1171,7 @@ fn arb_svg_attr() -> impl Strategy<Value = String> {
         "onclick",
         "onload",
     ]);
-    let axes = prop::sample::select(vec!["wght", "wdth", "opsz", "wd", "slnt!", ""]);
+    let tags = prop::sample::select(vec!["wght", "wdth", "opsz", "liga", "case", "salt", "fwid", "wd", "slnt!", ""]);
     let value = prop_oneof![
         arb_num(),
         prop::collection::vec(arb_num(), 0..7).prop_map(|v| v.join(" ")),
@@ -1156,8 +1180,8 @@ fn arb_svg_attr() -> impl Strategy<Value = String> {
         prop::collection::vec((prop::sample::select(vec!["M", "L", "C", "Q", "A", "Z", "H", "V", "S", "T", "m", "a"]), arb_num()), 0..12)
             .prop_map(|v| v.iter().map(|(c, n)| format!("{c}{n} {n}")).collect::<Vec<_>>().join(" ")),
         prop::collection::vec(arb_num(), 0..2).prop_map(|v| format!("{}%", v.join(""))),
-        // Variable font axis settings, well formed or not.
-        prop::collection::vec((axes, arb_num()), 0..5).prop_map(|v| v.iter().map(|(t, n)| format!("'{t}' {n}")).collect::<Vec<_>>().join(", ")),
+        // Variable font axis settings and font features, well formed or not.
+        prop::collection::vec((tags, arb_num()), 0..5).prop_map(|v| v.iter().map(|(t, n)| format!("'{t}' {n}")).collect::<Vec<_>>().join(", ")),
         prop::sample::select(vec!["normal", "initial", "unset"]).prop_map(str::to_string),
         // Colours (Lab too), mask options and links.
         prop::collection::vec(arb_num(), 0..4).prop_map(|v| format!("lab({})", v.join(" "))),
@@ -1988,7 +2012,8 @@ fn text_styles(what: &str, data: &str) -> Result<(), TestCaseError> {
 /// Libraries panel library file `data` imported, then each kind's first item used on the rich
 /// document, moved into its first group and next to its kind's last item, two color themes added
 /// to the swatches, a colour and the selection added into that group next to the first ones, the
-/// group moved and deleted and the library exported (#926).
+/// group moved and deleted, the library exported (#926), and all its items copied and moved to
+/// other libraries.
 fn libraries(what: &str, data: &str) -> Result<(), TestCaseError> {
     survive_library(what, "library.import", data, |s, r| {
         let lib = r["id"].clone();
@@ -2045,6 +2070,28 @@ fn libraries(what: &str, data: &str) -> Result<(), TestCaseError> {
             let _ = no_panic(s.execute("library.deleteGroup", &json!({"library": lib, "group": g["name"]})));
         }
         let _ = no_panic(s.execute("library.export", &json!({"library": lib})));
+        // Every item copied to another library, twice, then moved to a third one and deleted there.
+        let items = [
+            ("graphics", "graphic", "id"),
+            ("colors", "color", "name"),
+            ("colorThemes", "colorTheme", "name"),
+            ("gradients", "gradient", "name"),
+            ("patterns", "pattern", "name"),
+            ("charStyles", "charStyle", "name"),
+            ("paraStyles", "paraStyle", "name"),
+        ];
+        let items: Vec<Value> = items
+            .into_iter()
+            .flat_map(|(list, kind, key)| got[list].as_array().into_iter().flatten().map(move |v| json!({"kind": kind, "item": v[key]})))
+            .collect();
+        let mut made = [Value::Null, Value::Null];
+        for made in &mut made {
+            *made = s.execute("library.create", &json!({"name": "To"})).map(|r| r["id"].clone()).unwrap_or_default();
+        }
+        for (command, to) in [("library.copyItems", 0), ("library.copyItems", 0), ("library.moveItems", 1)] {
+            let _ = no_panic(s.execute(command, &json!({"library": lib, "items": items, "to": made[to]})));
+        }
+        let _ = no_panic(s.execute("library.removeItem", &json!({"library": made[1], "items": items})));
     })
 }
 
@@ -7382,14 +7429,159 @@ fn linked_areas_used_as_a_mask_open_as_one_clipping_path() {
     assert!(!first.is_empty() && !second.is_empty(), "the story flows on into the second frame: {texts:?}");
 }
 
+/// One line of large type in each of two linked areas, in rendering mode `mode` with a red fill and a green stroke. `framed`:
+/// the areas are filled yellow.
+fn painted_linked_areas(mode: u8, framed: bool) -> String {
+    let paint = if framed { "f" } else { "n" };
+    let area = |x: u8, y: u8| {
+        let (right, top) = (x + 90, y + 45);
+        format!(
+            "1 0 0 1 {x} {top} 0 Tp\n1 1 0 Xa\n{x} {y} m\n{x} {top} L\n{right} {top} L\n{right} {y} L\n{x} {y} L\n{paint}\nTP\n{mode} Tr\n1 0 0 Xa\n/_Helvetica 30 Tf\n"
+        )
+    };
+    format!("[]0 d\n0.9 w\n0 1 0 XA\n1 To\n{}(HEM ) Tx\n{}(WIN) Tx\nTO\n", area(10, 50), area(100, 5))
+}
+
+/// Painted type in linked areas used as a mask (rendering modes 4 to 6, §5.7 and §15.3.2) clips the square to its letters and
+/// paints: its frames and its fill show under the square, and its stroke over it. The picture is checked against pictures of
+/// the same type that isn't a mask, of the frames and of the square, on the canvas and in the SVG and PDF files of the
+/// document. The type stays linked type.
+#[test]
+fn painted_linked_areas_used_as_a_mask_clip_and_paint_in_every_output() {
+    use vectorcraft_doc::{ColorMode, NodeKind};
+
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const YELLOW: [u8; 3] = [255, 255, 0];
+    const WHITE: [u8; 3] = [255; 3];
+    let square = "0 0 1 Xa\n30 0 m\n30 100 L\n150 100 L\n150 0 L\n30 0 L\nf\n";
+    // The art after `art` is stroked black in every file.
+    let open = |art: &str| {
+        let mut l = vectorcraft_engine::cmd::fileio::load("x.ai", linked_areas_ai(&format!("{art}0.8 w\n0 G\n")).as_bytes()).unwrap();
+        l.doc.color_mode = ColorMode::Rgb;
+        l
+    };
+    // Rows of `doc` on white, three pixels to a point, from the place of (0, 100) in the file, which is
+    // (18, 680) on the page.
+    let picture = |doc: &Document| -> Vec<[u8; 3]> {
+        let opts = vectorcraft_render::RenderOptions { background: Some([255; 4]), ..Default::default() };
+        let view = craft_geom::Affine::scale(3.0) * craft_geom::Affine::translate((-18.0, -680.0));
+        let r = vectorcraft_render::Renderer::new().render(doc, 600, 300, view, &opts);
+        (0..300).flat_map(|y| (0..600).map(move |x| (x, y))).map(|(x, y)| r.pixel(x, y)).map(|p| [p[0], p[1], p[2]]).collect()
+    };
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 48);
+    let (letters, strokes) = (picture(&open(&painted_linked_areas(0, false)).doc), picture(&open(&painted_linked_areas(1, false)).doc));
+    // Spaces have no letters, so only the frames show.
+    let blank = painted_linked_areas(0, true).replace("(HEM )", "(   )").replace("(WIN)", "(  )");
+    let (frames, art) = (picture(&open(&blank).doc), picture(&open(square).doc));
+    for (mode, framed) in [(4, false), (5, false), (6, false), (7, false), (6, true)] {
+        let l = open(&format!("q\n{}{square}Q\n", painted_linked_areas(mode, framed)));
+        let what = format!("mode {mode}, framed {framed}");
+        assert!(!l.warnings.iter().any(|w| w.contains("used as a mask")), "{what}: {:?}", l.warnings);
+        let [thread] = &l.doc.text_threads[..] else { panic!("{what}: one thread: {:?}", l.doc.text_threads) };
+        let kids = l.doc.layers[0].children().unwrap();
+        let Some(group) = kids.iter().find(|n| matches!(n.kind, NodeKind::Group { clip: true, .. })) else { panic!("{what}: {kids:?}") };
+        let clip = &group.children().unwrap()[0];
+        let texts: Vec<_> = clip.children().unwrap().iter().rev().filter(|n| matches!(n.kind, NodeKind::Text(_))).map(|n| n.id).collect();
+        assert_eq!(texts, *thread, "{what}");
+
+        let svg = vectorcraft_svg::import(&vectorcraft_svg::export(&l.doc, &Default::default())).unwrap();
+        let pdf = vectorcraft_engine::export_pdf(&l.doc, &vectorcraft_pdf::PdfOptions::default()).unwrap();
+        let mut pdf = vectorcraft_pdf::import(&pdf).unwrap();
+        // The file has black in process colors, and a document of process colors shows another blue.
+        pdf.color_mode = ColorMode::Rgb;
+        for (output, doc) in [("canvas", &l.doc), ("SVG", &svg), ("PDF", &pdf)] {
+            // How many pixels show the stroke, the square in a letter, the fill or nothing in a letter, and what is around.
+            let (mut seen, mut wrong) = ([0_usize; 4], [0_usize; 4]);
+            for (i, shown) in picture(doc).into_iter().enumerate() {
+                let behind = if framed && near(frames[i], YELLOW) { YELLOW } else { WHITE };
+                let (stroked, bare) = (near(strokes[i], GREEN), near(strokes[i], WHITE));
+                let (inside, outside) = (near(letters[i], RED), near(letters[i], WHITE));
+                let (kind, want) = if stroked && matches!(mode, 5 | 6) {
+                    (0, GREEN)
+                } else if bare && inside && near(art[i], BLUE) {
+                    (1, BLUE)
+                } else if bare && inside && near(art[i], WHITE) {
+                    (2, if matches!(mode, 4 | 6) { RED } else { behind })
+                } else if bare && outside && (near(frames[i], WHITE) || near(frames[i], YELLOW)) {
+                    (3, behind)
+                } else {
+                    // An edge.
+                    continue;
+                };
+                seen[kind] += 1;
+                wrong[kind] += usize::from(!near(shown, want));
+            }
+            assert_eq!(seen.map(|n| n > 200), [matches!(mode, 5 | 6), true, true, true], "{what}, {output}: {seen:?}");
+            // The letters of a file read again can be a part of a pixel away.
+            let share = if output == "canvas" { 50 } else { 5 };
+            for (wrong, seen) in wrong.into_iter().zip(seen) {
+                assert!(wrong * share <= seen, "{what}, {output}: {wrong} of {seen} pixels");
+            }
+        }
+    }
+}
+
+/// The linked areas as a mask in a compound path (§5.3.5), with a rectangle over a part of both areas.
+fn linked_compound_mask() -> String {
+    let rect = "140 20 m\n140 80 L\n160 80 L\n160 20 L\n140 20 L\nh\nW\nn\n";
+    linked_mask().replacen("q\n", "q\n*u\n", 1).replacen("TO\n", &format!("TO\n{rect}*U\n"), 1)
+}
+
+/// The linked areas used as a mask in a compound path open as one clipping path with its rectangle: the letters that the
+/// story puts in each frame clip outside the rectangle and are cut out of it, as in one compound path of their outlines.
+#[test]
+fn linked_areas_used_as_a_mask_in_a_compound_path_clip_in_every_frame() {
+    use craft_geom::FillRule;
+    use kurbo::Shape;
+    use vectorcraft_doc::NodeKind;
+    use vectorcraft_render::effects::clip_outline;
+
+    let l = vectorcraft_engine::cmd::fileio::load("x.ai", linked_areas_ai(&linked_compound_mask()).as_bytes()).unwrap();
+    let [thread] = &l.doc.text_threads[..] else { panic!("one thread: {:?} {:?}", l.doc.text_threads, l.warnings) };
+    let kids = l.doc.layers[0].children().unwrap();
+    let Some(group) = kids.iter().find(|n| matches!(n.kind, NodeKind::Group { clip: true, .. })) else { panic!("a clipping group: {kids:?}") };
+    let [clip, _square] = group.children().unwrap().as_slice() else { panic!("the clipping path and the square: {group:?}") };
+    let [frames, rect] = clip.children().unwrap().as_slice() else { panic!("the type and the rectangle: {clip:?}") };
+    let ids: Vec<_> = frames.children().unwrap().iter().rev().map(|n| n.id).collect();
+    assert_eq!(ids, *thread);
+    let covers = |outline: &Option<(kurbo::BezPath, FillRule)>, p: kurbo::Point| {
+        outline.as_ref().is_some_and(|(path, rule)| {
+            let winding = path.winding(p);
+            if matches!(rule, FillRule::EvenOdd) { winding % 2 != 0 } else { winding != 0 }
+        })
+    };
+    let (area, rect) = (clip_outline(clip), clip_outline(rect));
+    for (i, frame) in frames.children().unwrap().iter().enumerate() {
+        let letters = clip_outline(frame);
+        let Some(bounds) = letters.as_ref().map(|(path, _)| path.bounding_box()) else { panic!("frame {i} has no letters: {frame:?}") };
+        // How many points of the letters clip, outside the rectangle, and how many are cut, in it.
+        let mut counts = [0; 2];
+        let steps = |from: f64, to: f64| (0..100).map(move |i| from + (to - from) * (f64::from(i) + 0.5) / 100.0);
+        for p in steps(bounds.x0, bounds.x1).flat_map(|x| steps(bounds.y0, bounds.y1).map(move |y| kurbo::Point::new(x, y))) {
+            let inside = |outline| [(0.05, 0.0), (-0.05, 0.0), (0.0, 0.05), (0.0, -0.05)].map(|d| covers(outline, p + d));
+            let (lettered, over) = (inside(&letters), inside(&rect));
+            // Points beside an edge of a letter or of the rectangle are left out.
+            if lettered != [true; 4] || over != [over[0]; 4] {
+                continue;
+            }
+            assert_eq!(covers(&area, p), !over[0], "frame {i}, {p:?}");
+            counts[usize::from(over[0])] += 1;
+        }
+        assert!(counts[0] > 0 && counts[1] > 0, "frame {i}: {counts:?}");
+    }
+}
+
 proptest! {
     #![proptest_config(config())]
 
-    /// That `.ai` with its mask of linked areas damaged (its groups, text paths, rendering mode and characters): read, with
-    /// the frames of every thread in the document, or refused.
+    /// That `.ai` with its mask of linked areas damaged (its groups, text paths, rendering mode and characters), alone or in
+    /// a compound path: read, with the frames of every thread in the document, or refused.
     #[test]
-    fn ps_form_ai_linked_areas_used_as_a_mask_never_panic(cut in 0usize..500, edits in prop::collection::vec((0usize..500, prop::sample::select(vec!['0', '1', '7', '-', '.', ' ', '\n', '(', ')', '\\', 'T', 'p', 'P', 'O', 'o', 'r', 'x', 'q', 'Q', 'u', 'U', 'W', 'm', 'L', 'n'])), 0..12)) {
-        let text = linked_areas_ai(&mutate_text(&linked_mask(), cut, &edits));
+    fn ps_form_ai_linked_areas_used_as_a_mask_never_panic(compound in any::<bool>(), cut in 0usize..500, edits in prop::collection::vec((0usize..500, prop::sample::select(vec!['0', '1', '7', '-', '.', ' ', '\n', '(', ')', '\\', 'T', 'p', 'P', 'O', 'o', 'r', 'x', 'q', 'Q', 'u', 'U', 'W', 'm', 'L', 'n'])), 0..12)) {
+        let mask = if compound { linked_compound_mask() } else { linked_mask() };
+        let text = linked_areas_ai(&mutate_text(&mask, cut, &edits));
         let mut threads = vec![];
         survive("PostScript-form .ai with a damaged mask of linked areas", || {
             let doc = vectorcraft_engine::cmd::fileio::load("x.ai", text.as_bytes()).ok()?.doc;
@@ -8041,14 +8233,22 @@ proptest! {
     /// A group with an Effect › Pathfinder style whose dictionary is hostile: any `Command`, keys of
     /// any type and value (missing, repeated, unknown, not finite), shown or hidden, the style cut
     /// short anywhere; in editing data, an EPS and a `.ai`. The dictionary may also start with every
-    /// option at the value read and any `Mix`. A `Command` other than 0 to 11 never becomes a live
-    /// effect, and a live Soft Mix's Mixing Rate is a number from 1 to 100.
+    /// Trap setting at the value read, and any `Mix` and Pathfinder Options. A `Command` other than 0
+    /// to 11 never becomes a live effect, a live Soft Mix's Mixing Rate is a number from 1 to 100, and
+    /// a live effect's precision is from 0.001 to 10.
     #[test]
     fn ai_pathfinder_styles_never_panic(
         command in prop_oneof![(-3i64..16).prop_map(|c| c.to_string()), Just("11".to_string()), arb_num()],
         defaults in any::<bool>(),
         bare in any::<bool>(),
         mix in prop_oneof![arb_num(), prop::sample::select(vec!["0.5", "0.3", "0.01", "0.0099", "1", "1.0001", "NaN", "1e999"]).prop_map(str::to_string)],
+        // Remove Redundant Points and Divide and Outline Will Remove Unpainted Artwork.
+        switches in (0u8..3, 0u8..3),
+        precision in prop_oneof![
+            arb_num(),
+            (0.0f64..4_000.0).prop_map(|v| v.to_string()),
+            prop::sample::select(vec!["10", "0.35", "0.3528", "3527.7778", "3528", "-1", "NaN", "1e999"]).prop_map(str::to_string),
+        ],
         keys in prop::collection::vec(
             (
                 prop::sample::select(vec!["Mix", "Precision", "RemovePoints", "ExtractUnpainted", "ConvertCustom", "TrapTint", "TrapThickness", "Command", "Extra"]),
@@ -8061,9 +8261,11 @@ proptest! {
         cut in 0usize..4_000,
     ) {
         use vectorcraft_testkit::ai;
+        let (points, unpainted) = switches;
         let options = if defaults {
             format!(
-                "1 /Bool (ConvertCustom) ,\n1 /Bool (ExtractUnpainted) ,\n{mix} /Real (Mix) ,\n10 /Real (Precision) ,\n0 /Bool (RemovePoints) ,\n\
+                "1 /Bool (ConvertCustom) ,\n{unpainted} /Bool (ExtractUnpainted) ,\n{mix} /Real (Mix) ,\n\
+                 {precision} /Real (Precision) ,\n{points} /Bool (RemovePoints) ,\n\
                  1 /Real (TrapAspect) ,\n0 /Bool (TrapConvertCustom) ,\n1 /Real (TrapMaxTint) ,\n0 /Bool (TrapReverse) ,\n0.25 /Real (TrapThickness) ,\n\
                  0.4 /Real (TrapTint) ,\n0.05 /Real (TrapTintTolerance) ,\n"
             )
@@ -8094,6 +8296,9 @@ proptest! {
                     for e in effects.iter().filter(|e| e.id == "pathfinder.softMix") {
                         let rate = e.params.get("mixingRate").and_then(Value::as_f64);
                         assert!(rate.is_some_and(|r| (1.0..=100.0).contains(&r)), "Mix {mix}: {effects:?}");
+                    }
+                    for p in effects.iter().filter(|e| e.id.starts_with("pathfinder.")).filter_map(|e| e.params.get("precision")) {
+                        assert!(p.as_f64().is_some_and(|p| (0.001..=10.0).contains(&p)), "Precision {precision}: {effects:?}");
                     }
                 });
             }
@@ -9254,6 +9459,26 @@ deep_files! {
     eps_arrays_in_arrays: "arrays.eps", deep_eps(&format!("{}{} pop 0 0 5 5 rectfill", "[".repeat(100_000), "]".repeat(100_000)));
     eps_a_procedure_calling_itself: "runaway.eps", deep_eps("/f { 0 0 5 5 rectfill f } def f");
     eps_dictionaries_never_ended: "dicts.eps", deep_eps(&format!("{} 0 0 5 5 rectfill", "1 dict begin ".repeat(100_000)));
+}
+
+/// A see-through form in a knockout group holds two objects, one of them in clips deeper than a document
+/// can nest. That one counts as see-through, so the import says that the green below the form may show.
+#[test]
+fn pdf_clips_in_clips_of_a_see_through_form_in_a_knockout_group() {
+    on_a_small_stack(|| {
+        let clips = "-20 0 m 120 0 l 50 140 l h W n ".repeat(20_000);
+        let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency";
+        let forms = [
+            packed(
+                &format!("{form} /K true >> /Resources << /XObject << /X1 6 0 R >> /ExtGState << /H << /ca 0.5 >> >> >>"),
+                "0 0.5 0 rg 0 0 100 100 re f /H gs /X1 Do",
+            ),
+            packed(&format!("{form} >>"), &format!("0 g 0 0 5 5 re f {clips} 40 40 5 5 re f")),
+        ];
+        let bytes = handmade_pdf_with("/X0 Do", "<< /XObject << /X0 5 0 R >> >>", "[0 0 100 100]", &forms);
+        let (_, warnings) = open_deep("form.pdf", &bytes).expect("opens");
+        assert!(warnings.iter().any(|w| w.contains("the art below the group, which it should hide")), "{warnings:?}");
+    });
 }
 
 /// Procedures that run one another through operators that take much stack for each: the file gives

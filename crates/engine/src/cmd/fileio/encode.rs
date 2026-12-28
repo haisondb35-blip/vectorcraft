@@ -96,9 +96,11 @@ pub struct Encoded {
     /// What joins the file's stem and the artboard name when there is a file per artboard
     /// (default `-`; EPS uses `_`, as the reference app names them).
     pub joiner: Option<&'static str>,
-    /// The areas of the document the files show, for the check of their type's fonts; `None`: the
-    /// whole of it.
+    /// The areas of the document the files show, for the checks of their type's fonts and of the
+    /// linked files they draw from previews; `None`: the whole of it.
     pub(super) areas: Option<Vec<Rect>>,
+    /// The art that a PSD's layer records draw ([`psd::LayerReport::art`]), hidden layers included.
+    pub(super) layer_art: Vec<Arc<Node>>,
     /// An EMF, WMF or PICT that differs from the art in a way that can be seen
     /// ([`vectorcraft_metafile::Output::changes_look`]); `false` for the other formats.
     pub(crate) metafile_changes_look: bool,
@@ -192,6 +194,15 @@ impl Encoded {
             }
         }
         enc
+    }
+
+    /// Add each of `texts` to [`Self::warnings`] unless it is there already.
+    pub(super) fn add_warnings<'a>(&mut self, texts: impl IntoIterator<Item = &'a str>) {
+        for t in texts {
+            if !self.warnings.iter().any(|w| w == t) {
+                self.warnings.push(t.to_owned());
+            }
+        }
     }
 
     /// Add each of `texts` to [`Self::setting_notes`] unless a note with its text is there already.
@@ -324,7 +335,7 @@ struct RasterOptions {
 }
 
 /// `ppi` with its scale kept within 0.01–64 pixels per point.
-fn clamped_ppi(ppi: f64) -> f64 {
+pub(super) fn clamped_ppi(ppi: f64) -> f64 {
     (ppi / 72.0).clamp(0.01, 64.0) * 72.0
 }
 
@@ -514,12 +525,17 @@ pub(super) fn use_artboards(cmd: &str, p: &Value) -> Result<Option<bool>> {
     }
 }
 
+/// Set beside `useArtboards: false` for a document whose first artboard is the page of its art
+/// already, as a selection's is ([`super::export::selection_page_params`]).
+pub(super) const ART_PAGE_IS_ARTBOARD: &str = "_artPageIsArtboard";
+
 /// With `useArtboards: false` in `p`: `doc` without its opacity-mask or symbol editing layer and
-/// with one artboard, the bounds of its visible art, and `p` without the artboard choice. `None`
+/// with one artboard, the bounds of its visible art (or its first artboard, with
+/// [`ART_PAGE_IS_ARTBOARD`]), and `p` without the artboard choice. `None`
 /// when `useArtboards` is absent, null or true. The objects that `left_out` picks (layers or
 /// objects the format leaves out, see [`hidden_nodes`]) are not measured, and a document with no
 /// other visible art is refused. `objects` says whether `left_out` can pick more than layers. The
-/// bounds hold brush art unless the format measures its page by paths ([`page_bounds`]). A layer's
+/// bounds hold the brush art that the format's page does ([`page_bounds`]). A layer's
 /// own appearance is measured without its template sublayers
 /// ([`Document::without_template_sublayers`]). The document returned keeps their art, on the page or
 /// off it.
@@ -535,12 +551,18 @@ pub(super) fn art_page(
         return Ok(None);
     }
     let doc = &*doc.without_edit_modes();
-    let doc = &*doc.with_open_fills_hidden();
-    let bounds = bounds_without(&doc.without_template_sublayers(), format, objects, &left_out)
-        .ok_or_else(|| bad(cmd, "nothing to export: the document has no visible art"))?;
+    let measure = |doc: &Document| bounds_without(&doc.with_open_fills_hidden().without_template_sublayers(), format, objects, &left_out);
+    let bounds = if prepares_its_files(format) { crate::cmd::place::document::measured_full(doc, measure) } else { measure(doc) };
+    let mut bounds = bounds.ok_or_else(|| bad(cmd, "nothing to export: the document has no visible art"))?;
+    if p.get(ART_PAGE_IS_ARTBOARD).and_then(Value::as_bool) == Some(true)
+        && let Some(artboard) = doc.artboards.first()
+    {
+        bounds = artboard.rect;
+    }
     let mut q = super::export::without_artboards(p);
     if let Some(o) = q.as_object_mut() {
         o.remove("useArtboards");
+        o.remove(ART_PAGE_IS_ARTBOARD);
     }
     Ok(Some((single_artboard(doc, bounds, "Art"), q)))
 }
@@ -560,16 +582,30 @@ pub fn export_art_bounds(doc: &Document, format: &str) -> Option<Rect> {
     bounds_without(doc, format, plot, &|n| plot && vectorcraft_cad::hpgl::write::plots_nothing(doc, &brushes, n))
 }
 
-/// Whether the page of a format is measured by plain paths and strokes. HP-GL plots the paths;
-/// DXF and DWG use the region to set the drawing's origin.
-pub(super) fn page_uses_paths(format: &str) -> bool {
-    matches!(format, "hpgl" | "dxf" | "dwg")
+/// [`export_art_bounds`] with the files of linked art back, as the page of the exported file is
+/// measured.
+pub fn output_art_bounds(doc: &Document, format: &str) -> Option<Rect> {
+    crate::cmd::place::document::measured_full(doc, |full| export_art_bounds(full, format))
 }
 
-/// The bounds of the art of `doc` as it is held for a `format` file, including brush art unless the
-/// page uses paths.
+/// The bounds of the art of `doc` as it is held for a `format` file. HP-GL draws a brushed stroke along
+/// its path alone, in live objects and symbols too, so its page has no brush art. DXF and DWG, which use
+/// the region to set the drawing's origin, hold the brush art of the strokes in live objects and on the
+/// path of type, which they write, and measure other brushed strokes by their width
+/// ([`vectorcraft_render::effect_bounds`]). The other formats hold all brush art, that of placed files
+/// not read yet too.
 fn page_bounds(doc: &Document, format: &str) -> Option<Rect> {
-    if page_uses_paths(format) { vectorcraft_render::encode::art_bounds_as_held(doc) } else { vectorcraft_render::encode::output_bounds_as_held(doc) }
+    match format {
+        "hpgl" => vectorcraft_render::encode::plain_art_bounds_as_held(doc),
+        "dxf" | "dwg" => vectorcraft_render::encode::art_bounds_as_held(doc),
+        _ => vectorcraft_render::encode::read_output_bounds_as_held(doc),
+    }
+}
+
+/// Whether the encoder of a format takes the original document, for its editing data, and prepares
+/// the placed files of what it draws itself.
+fn prepares_its_files(format: &str) -> bool {
+    matches!(format, "vectorcraft" | "template" | "ai" | "pdf" | "eps" | "svg" | "svgz")
 }
 
 /// The bounds ([`page_bounds`]) of the visible art of `doc` with the objects that `left_out` picks hidden
@@ -1682,6 +1718,20 @@ pub(super) const HELD_BYTES: &str = "_heldBytes";
 /// Most pixels a side of a WebP image can have (its sizes are stored in 14 bits).
 const WEBP_SIDE: f64 = 16383.0;
 
+/// Fewest pixels a side the JPEG XL encoder writes.
+const JXL_MIN_SIDE: u32 = 2;
+
+/// Refuse a JPEG XL export of `width` × `height` pixels its encoder can't write.
+pub(super) fn check_jxl_size(f: &Format, width: u32, height: u32) -> Result<()> {
+    if f.id == "jxl" && width.min(height) < JXL_MIN_SIDE {
+        return Err(bad(
+            C,
+            format!("{width} × {height} pixels is too small for {} (at least {JXL_MIN_SIDE} pixels a side): raise the scale or the size", f.label),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuse a raster export its format can't store (instead of writing an empty file). The
 /// renderer's own size limits are [`RasterExportOptions::pixel_size`]'s.
 fn check_format_size(f: &Format, w: f64, h: f64) -> Result<()> {
@@ -1721,6 +1771,12 @@ pub fn encode_with_notes(doc: &Document, format: &str, p: &Value) -> Result<(Vec
     encode_with_notes_and_base(doc, format, p, LinkBase::default())
 }
 
+/// [`encode_with_warnings`] of a document whose links are looked for from `base`.
+pub(crate) fn encode_with_warnings_and_base(doc: &Document, format: &str, p: &Value, base: LinkBase<'_>) -> Result<(Vec<u8>, Vec<String>)> {
+    encode_with_notes_and_base(doc, format, p, base).map(|(bytes, notes)| (bytes, note_texts(&notes)))
+}
+
+/// [`encode_with_notes`] of a document whose links are looked for from `base`.
 pub(crate) fn encode_with_notes_and_base(doc: &Document, format: &str, p: &Value, base: LinkBase<'_>) -> Result<(Vec<u8>, Vec<Note>)> {
     let f = super::writable(C, Some(format), None)?;
     let enc = encode_all_with_base(doc, f.id, p, base)?;
@@ -1734,21 +1790,40 @@ pub fn encode_all(doc: &Document, format: &str, p: &Value) -> Result<Encoded> {
     encode_all_with_base(doc, format, p, LinkBase::default())
 }
 
-pub(super) fn encode_all_with_base(doc: &Document, format: &str, p: &Value, base: LinkBase<'_>) -> Result<Encoded> {
+/// [`encode_all`] of a document whose links are looked for from `base`.
+pub fn encode_all_with_base(doc: &Document, format: &str, p: &Value, base: LinkBase<'_>) -> Result<Encoded> {
     let format = super::writable(C, Some(format), None)?.id;
     // Formats with editing data prepare their drawn output separately from their original
     // document. Other formats only need the placed files' art.
-    if !matches!(format, "vectorcraft" | "template" | "ai" | "pdf" | "eps" | "svg" | "svgz") {
-        let (full, warnings) = crate::cmd::place::document::full_documents(doc);
+    if !prepares_its_files(format) {
+        let (full, previews) = crate::cmd::place::document::full_documents(doc, base);
         let _reads = full.use_prepared_placed_reads();
-        if !warnings.is_empty() {
-            let mut enc = encode_all_of(&full, format, p, base)?;
-            enc.warnings.extend(warnings);
-            return Ok(enc);
-        }
-        return encode_all_of(&full, format, p, base);
+        let mut enc = encode_all_of(&full, format, p, base)?;
+        let previews = drawn_previews(&enc, &full, format, previews);
+        enc.warnings.extend(previews);
+        return Ok(enc);
     }
     encode_all_of(doc, format, p, base)
+}
+
+/// Those of the warnings `all` ([`crate::cmd::place::document::full_documents`]) that hold for `enc`,
+/// `doc` written in `format`: they count the previews its files draw.
+fn drawn_previews(enc: &Encoded, doc: &Document, format: &str, all: Vec<String>) -> Vec<String> {
+    use super::export::HiddenArtwork;
+
+    // An exporter plug-in is given the whole document.
+    if all.is_empty() || vectorcraft_plugins::export::by_format(format).is_some() {
+        return all;
+    }
+    let hidden = match format {
+        // These files hold no images.
+        "txt" | "hpgl" | "cmx" => return vec![],
+        "dxf" | "dwg" if enc.linked.is_empty() => return vec![],
+        // Hidden layers are written, switched off.
+        "dxf" | "dwg" => HiddenArtwork::PdfLayers,
+        _ => HiddenArtwork::Omitted,
+    };
+    crate::cmd::fonts::drawn_preview_warnings(&all, doc, &enc.layer_art, enc.areas.as_deref(), hidden)
 }
 
 /// [`encode_all`] of `doc` as it is.
@@ -1759,7 +1834,8 @@ fn encode_all_of(doc: &Document, format: &str, p: &Value, base: LinkBase<'_>) ->
     }
     let failed = vectorcraft_render::decode_failures();
     let band_fallbacks = vectorcraft_render::rasterize_band_fallbacks();
-    let effects_left_out = vectorcraft_render::effects::group_effects_left_out();
+    let contours = crate::cmd::rasterfx::contour_counts();
+    let left_out = crate::cmd::rasterfx::LeftOut::so_far();
     let uncut_before = uncut_strokes();
     let (encoded, fallback) = with_lobe_fallback(|| encode_files(doc, f, p, base));
     let mut enc = encoded?;
@@ -1769,9 +1845,11 @@ fn encode_all_of(doc: &Document, format: &str, p: &Value, base: LinkBase<'_>) ->
         enc.warnings.push(STROKE_OUTLINE_LOBES.into());
     }
     // An image the renderer couldn't decode draws nothing: say so rather than write a picture
-    // that silently lacks it.
-    if f.raster
+    // that silently lacks it. The other formats draw effects as pictures, which lack an image whose
+    // inks there isn't enough memory for.
+    if (f.raster || vectorcraft_render::DecodeFailures::since(failed).no_memory_for_inks())
         && let Some(w) = crate::cmd::rasterfx::undecoded_warning(failed)
+        && !enc.warnings.iter().any(|note| note == w)
     {
         enc.warnings.push(w.into());
     }
@@ -1780,9 +1858,15 @@ fn encode_all_of(doc: &Document, format: &str, p: &Value, base: LinkBase<'_>) ->
     {
         enc.warnings.push(w.into());
     }
+    // The encoders of vector files add the notes for the contour gradients their files hold. What the
+    // renderer draws besides them there can be a preview.
+    if f.raster {
+        enc.warnings.extend(crate::cmd::rasterfx::contour_warnings(contours).map(str::to_owned));
+    }
     // A native file keeps the effects: only its PDF copy, whose warnings it does not give, lacks them.
-    if !matches!(f.id, "vectorcraft" | "template") {
-        crate::cmd::rasterfx::note_group_effects(effects_left_out, &mut enc.warnings);
+    // The PDF encoder gives these warnings itself, for the pages it writes.
+    if !matches!(f.id, "vectorcraft" | "template" | "pdf") {
+        crate::cmd::rasterfx::note_left_out(left_out, &mut enc.warnings);
     }
     if let Some(w) = crate::cmd::rasterfx::uncut_strokes_warning(uncut_before)
         && !enc.warnings.iter().any(|note| note == w)
@@ -1917,14 +2001,14 @@ fn encode_files(doc: &Document, f: &Format, p: &Value, base: LinkBase<'_>) -> Re
     // A PDF of the art's bounds carries no editing data (it would replace the artboards).
     if use_artboards == Some(false)
         && f.id == "pdf"
-        && let Some((bytes, notes)) = super::pdf::encode_art_page(C, doc, p)?
+        && let Some((bytes, notes)) = super::pdf::encode_art_page(C, doc, p, base)?
     {
         return Ok(Encoded::one_with_notes(bytes, notes));
     }
     // So does a `.ai` file of the art's bounds (a legacy version 7 `.ai` file has none to leave out).
     if use_artboards == Some(false)
         && f.id == "ai"
-        && let Some(enc) = super::save::encode_ai_art_page(C, f, doc, p)?
+        && let Some(enc) = super::save::encode_ai_art_page(C, f, doc, p, base)?
     {
         return Ok(enc);
     }
@@ -1937,29 +2021,29 @@ fn encode_files(doc: &Document, f: &Format, p: &Value, base: LinkBase<'_>) -> Re
         return encode_files(&art, f, &q, base);
     }
     let bytes = match f.id {
-        "vectorcraft" => return super::native::encode(C, f, doc, p),
+        "vectorcraft" => return super::native::encode(C, f, doc, p, base),
         // A native file flagged so opening it starts a new untitled document.
         "template" => {
             let mut d = doc.clone();
             d.template = true;
-            return super::native::encode(C, f, &d, p);
+            return super::native::encode(C, f, &d, p, base);
         }
         "txt" => super::text::encode(doc, p)?,
         "svg" | "svgz" => return super::svg::encode(doc, p, f.id == "svgz", base).map_err(|e| bad(C, e)),
         "dxf" | "dwg" => return super::dxf::encode(doc, p, use_artboards, f.id == "dwg"),
         // EPS reads its own `useArtboards` (the art's bounds unless asked).
-        "eps" => return super::eps::encode(doc, p),
+        "eps" => return super::eps::encode(doc, p, base),
         "emf" => return super::metafile::encode(doc, p, use_artboards, vectorcraft_metafile::Kind::Emf),
         "wmf" => return super::metafile::encode(doc, p, use_artboards, vectorcraft_metafile::Kind::Wmf),
         "pict" => return super::metafile::encode(doc, p, use_artboards, vectorcraft_metafile::Kind::Pict),
         "hpgl" => return super::hpgl::encode(doc, p, use_artboards),
         "cmx" => return super::cmx::encode(doc, f, p, use_artboards),
-        "ai" => return super::save::encode_ai(C, f, doc, p),
+        "ai" => return super::save::encode_ai(C, f, doc, p, base),
         "pdf" => {
-            let (bytes, notes) = super::pdf::encode(C, doc, p)?;
+            let (bytes, notes) = super::pdf::encode_with_base(C, doc, p, base)?;
             return Ok(Encoded::one_with_notes(bytes, notes));
         }
-        "png" | "jpg" | "webp" | "gif" | "png8" | "tiff" | "bmp" | "tga" | "psd" => {
+        "png" | "jpg" | "webp" | "jxl" | "gif" | "png8" | "tiff" | "bmp" | "tga" | "psd" => {
             let o: RasterOptions = options(f, p)?;
             // New Document → Background Contents: White makes the export opaque, unless `background`
             // says otherwise (JPEG has no alpha: white either way).
@@ -1969,6 +2053,7 @@ fn encode_files(doc: &Document, f: &Format, p: &Value, base: LinkBase<'_>) -> Re
             let format = match f.id {
                 "png" => RasterFormat::Png,
                 "jpg" => RasterFormat::Jpeg,
+                "jxl" => RasterFormat::Jxl,
                 "gif" => RasterFormat::Gif,
                 "png8" => RasterFormat::Png8,
                 "tiff" => RasterFormat::Tiff,
@@ -2033,6 +2118,7 @@ fn encode_files(doc: &Document, f: &Format, p: &Value, base: LinkBase<'_>) -> Re
                 let scale = settings.scale();
                 check_format_size(f, region.width() * scale, region.height() * scale)?;
                 let (width, height) = settings.pixel_size(region, format, held).map_err(|e| bad(C, e))?;
+                check_jxl_size(f, width, height)?;
                 // Only grayscale TIFFs are checked against `held`: a byte a pixel.
                 held = held.saturating_add(u64::from(width) * u64::from(height));
                 images.push((b, region, requested_scale, settings.ppi, (width, height)));
@@ -2078,6 +2164,7 @@ fn encode_files(doc: &Document, f: &Format, p: &Value, base: LinkBase<'_>) -> Re
                 if let Some(report) = report {
                     psd_fonts.extend(crate::cmd::fonts::psd_fonts(doc, region, &report.art));
                     lost_blends.extend(report.lost.into_iter().filter(|l| seen_blends.insert(l.id)).map(|l| l.name));
+                    enc.layer_art.extend(report.art);
                 }
                 // File Info as PNG text chunks.
                 let bytes = if matches!(format, RasterFormat::Png | RasterFormat::Png8) {

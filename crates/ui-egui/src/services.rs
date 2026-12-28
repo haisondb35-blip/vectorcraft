@@ -106,6 +106,8 @@ pub struct Services {
     pub host_bridge: bool,
     /// Files that arrived asynchronously to be placed (web: dropped on the canvas).
     pub place_inbox: Option<place::PlaceInbox>,
+    /// Web: fonts dropped on Create Font, read after the drop.
+    pub font_inbox: Option<place::FontInbox>,
     /// File → Show in Folder: select a file in the system file manager (desktop).
     pub reveal: Option<RevealFn>,
     /// Write a file from any thread (desktop): lets Background Save and Export write off the UI
@@ -169,8 +171,8 @@ pub struct Services {
     /// processor, recent commands and frame times, and the hang reports of this session and the
     /// one before). Without it the command copies the version only ([`crate::troubleshooting`]).
     pub troubleshooting: Option<Box<dyn Fn() -> String>>,
-    /// Preferences › ArtCraft Account: the account service, where the sign-in is kept, and what opens the approval page
-    /// (desktop). Without it the window has no such page.
+    /// Preferences › ArtCraft Account and Window › Generate Image: the account service, where the sign-in and the pictures
+    /// are kept, and what opens the approval page (desktop). Without it the window has neither.
     #[cfg(not(target_arch = "wasm32"))]
     pub artcraft: Option<crate::artcraft_account::ArtCraftHost>,
     /// Image Trace's AI Enlarge: what enlarges a small picture on this computer (desktop). Without it, or without

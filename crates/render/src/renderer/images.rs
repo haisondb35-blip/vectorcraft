@@ -168,7 +168,8 @@ impl Renderer {
         let (pixelated, embedded) = (extras.pixelated && f.opts.hard_image_masks && hard_scale, shows_embedded(f.doc, extras));
         // All that shows of the image, when it is known to be less than what is in view.
         let clip = self.piece_clip.clone();
-        let shows = area.map(|(path, _)| path).or(clip.as_ref());
+        let spread = if self.in_warp_piece || extras.warp_piece { self.piece_spread(f) } else { 0.0 };
+        let shows = area.map(|(path, _)| path).or(clip.as_ref()).map(|path| Area { path, spread });
         let rect = Rect::new(0.0, 0.0, im.width as f64, im.height as f64);
         // Outline mode draws the image's frame, and with Document Setup → Show Images in Outline
         // Mode ([`Self::shows_outline_images`]) its pixels in grayscale under the frame.
@@ -287,7 +288,7 @@ impl Renderer {
                 if let Some(window) = in_view(f, im, shows, &key, level, outline, tint.clone()) {
                     return Some(window_pixmap(f, &key, &pm, window, outline, tint.clone(), blob));
                 }
-                Some(Shown { pm: shown_pixmap(f, key, pm, outline, tint, blob), level, at: (0, 0) })
+                Some(Shown { pm: shown_pixmap(f, key, pm, outline, tint, blob)?, level, at: (0, 0) })
             })
         };
         let bilevel = full.is_some_and(|(key, pm)| Self::image_bilevel(key, pm.as_deref(), preserved_stencil));
@@ -305,8 +306,8 @@ impl Renderer {
                 f64::from(ay + u32::from(pm.height())) * sy,
             )
             .intersect(rect);
-            let quality =
-                if f.opts.smooth_images && !pixelated && !hard && !bilevel { peniko::ImageQuality::Medium } else { peniko::ImageQuality::Low };
+            let smooth = f.opts.smooths_image(f.view * im.xf) && !pixelated && !hard && !bilevel;
+            let quality = if smooth { peniko::ImageQuality::Medium } else { peniko::ImageQuality::Low };
             let sampler = peniko::ImageSampler { quality, ..Default::default() };
             ctx.set_paint(vello_cpu::Image { image: vello_cpu::ImageSource::Pixmap(pm), sampler });
             match area {
@@ -618,7 +619,8 @@ impl Renderer {
     /// recoloured one named by [`Self::adjusted_image`]), or a greyscale copy of them, with their
     /// key in the shared store. With `embedded` ([`vectorcraft_doc::NodeExtras::embedded_profile`])
     /// a CMYK blob's inks, or those of a recoloured image's source, show through the profile it
-    /// embeds ([`blob_key_with`]). `touch` marks them used there.
+    /// embeds ([`blob_key_with`]). `touch` marks them used there. An image that can't be decoded, or
+    /// whose pixels `doc` doesn't hold, gives `None` and is counted in [`crate::decode_failures`].
     pub(crate) fn image_pixmap(
         &mut self,
         doc: &Document,
@@ -631,12 +633,18 @@ impl Renderer {
         let (key, colour) = match own.or_else(|| doc.images.get(key)) {
             Some(blob) => blob_pixmap_with(blob, embedded, touch, self.threads)?,
             None => {
-                let (src, hash, map) = self.adjusts.get(key)?.clone();
+                let Some((src, hash, map)) = self.adjusts.get(key).cloned() else {
+                    crate::paint::add_decode_failures(1);
+                    return None;
+                };
                 let (src_key, src) = self.image_pixmap(doc, &src, None, embedded, false, touch)?;
                 let key = images::ImageKey { adjust: Some(hash), ..src_key };
                 match lookup(&key, touch) {
                     Some(pm) => (key, pm),
                     None => {
+                        if !vectorcraft_effects::render_allowance::take_image(u64::from(src.width()) * u64::from(src.height())) {
+                            return None;
+                        }
                         let mut pm = (*src).clone();
                         let mut memo: HashMap<[u8; 4], [u8; 3]> = HashMap::new();
                         for px in pm.data_mut().iter_mut().filter(|p| p.a > 0) {
@@ -702,7 +710,7 @@ impl Renderer {
     fn kept_mip(
         &mut self,
         f: &Frame,
-        (im, area): (&vectorcraft_doc::ImageObject, Option<&BezPath>),
+        (im, area): (&vectorcraft_doc::ImageObject, Option<Area>),
         embedded: bool,
         grey: bool,
         tint: Option<images::Tint>,
@@ -725,7 +733,7 @@ impl Renderer {
     fn nearest_kept(
         &mut self,
         f: &Frame,
-        (im, area): (&vectorcraft_doc::ImageObject, Option<&BezPath>),
+        (im, area): (&vectorcraft_doc::ImageObject, Option<Area>),
         embedded: bool,
         grey: bool,
         tint: Option<images::Tint>,
@@ -781,6 +789,15 @@ impl Shown {
     fn mip(pm: Arc<Pixmap>, source: (u16, u16), mip: u8) -> Self {
         Self { pm, level: ImageLevel::new(source, mip), at: (0, 0) }
     }
+}
+
+/// All that shows of an image: `path`, in the coordinates of the image's object.
+#[derive(Clone, Copy)]
+struct Area<'a> {
+    path: &'a BezPath,
+    /// How far the path of a piece of a bent image reaches past the piece, along both axes each way
+    /// ([`Renderer::piece_spread`]). 0 for any other image.
+    spread: f64,
 }
 
 /// The part of one mip that is drawn: the tiles it lies in, and its own pixels.
@@ -849,7 +866,7 @@ pub(crate) struct KeptTiles {
 /// again, larger, for one that needs other tiles.
 fn kept_level(
     f: &Frame,
-    (im, area): (&vectorcraft_doc::ImageObject, Option<&BezPath>),
+    (im, area): (&vectorcraft_doc::ImageObject, Option<Area>),
     key: &images::ImageKey,
     (w, h): (u16, u16),
     level: u8,
@@ -905,7 +922,8 @@ fn kept_level(
 /// Image pixels `pm` (kept as `key`) as [`Renderer::draw_image_in`] draws them: in greyscale with
 /// `grey` (the outline view's) or colorized with `tint` as they are, else painted with the frame's
 /// ink and shown through its Separations Preview plates. Kept with the images under
-/// [`shown_key`], and marked used there.
+/// [`shown_key`], and marked used there. `None` when there isn't enough memory for the inks behind
+/// them ([`ink::ink_image`], [`proof::plate_image`]).
 fn shown_pixmap(
     f: &Frame,
     key: images::ImageKey,
@@ -913,7 +931,7 @@ fn shown_pixmap(
     grey: bool,
     tint: Option<images::Tint>,
     blob: Option<&vectorcraft_doc::ImageBlob>,
-) -> Arc<Pixmap> {
+) -> Option<Arc<Pixmap>> {
     let (key, pm) = match tint.clone() {
         Some(tint) => colorized_pixmap(key, &pm, tint),
         None => (key, pm),
@@ -921,12 +939,12 @@ fn shown_pixmap(
     // A colorized image is already in the frame's ink ([`image_tint`]), and with Separations
     // Preview each opaque sample has already been mapped to the visible plates.
     if grey || tint.is_some() {
-        return pm;
+        return Some(pm);
     }
-    let (key, pm) = ink::ink_image(&key, &pm, f.ink, blob, true);
+    let (key, pm) = ink::ink_image(&key, &pm, f.ink, blob, true)?;
     match f.plates {
-        Some(lut) => proof::plate_image(lut, &key, &pm, blob, true).1,
-        None => pm,
+        Some(lut) => proof::plate_image(lut, &key, &pm, blob, true).map(|(_, pm)| pm),
+        None => Some(pm),
     }
 }
 
@@ -940,7 +958,7 @@ fn shown_pixmap(
 fn in_view(
     f: &Frame,
     im: &vectorcraft_doc::ImageObject,
-    area: Option<&BezPath>,
+    area: Option<Area>,
     key: &images::ImageKey,
     level: ImageLevel,
     grey: bool,
@@ -968,9 +986,11 @@ fn in_view(
 /// they lie in. A bent image draws each of its pieces this way, and the frame holds the pixels of
 /// every piece until it is painted: all that is in view for each would take gigabytes.
 ///
-/// The window is [`Window::tiny`] for an area only a few device pixels across of a much larger image.
+/// The window is [`Window::tiny`] for an area only a few device pixels across of a much larger image,
+/// without what a piece of a bent image is spread by ([`Area::spread`]): that is up to a few device
+/// pixels itself, however small the piece.
 /// `None` when the view has no finite place on the image.
-fn visible_tiles(f: &Frame, im: &vectorcraft_doc::ImageObject, area: Option<&BezPath>, level: ImageLevel) -> Option<Window> {
+fn visible_tiles(f: &Frame, im: &vectorcraft_doc::ImageObject, area: Option<Area>, level: ImageLevel) -> Option<Window> {
     let (w, h) = level.size;
     let to_level = (im.xf * Affine::scale_non_uniform(im.width as f64 * level.pixel.0, im.height as f64 * level.pixel.1)).inverse();
     let v = f.visible;
@@ -985,17 +1005,25 @@ fn visible_tiles(f: &Frame, im: &vectorcraft_doc::ImageObject, area: Option<&Bez
     // The view in the level's pixels, a couple wider for smoothing at its edge.
     let (mut xs, mut ys) = (pixels(x0 - 2.0, x1 + 2.0, w), pixels(y0 - 2.0, y1 + 2.0, h));
     let mut tiny = false;
-    if let Some(path) = area {
-        let under = (to_level * path).bounding_box();
+    if let Some(Area { path, spread }) = area {
+        let mut under = (to_level * path).bounding_box();
         // A device pixel the area only touches is sampled at its center, outside the area.
         let [a, b, c, d, _, _] = (to_level * f.view.inverse()).as_coeffs();
         let (px, py) = (a.abs() + c.abs(), b.abs() + d.abs());
         let finite = px.is_finite() && py.is_finite() && under.is_finite();
         // With over 16 of the level's pixels to a device pixel, an area under 4 device pixels across.
         let small = |px: f64, side: f64| px > 16.0 && px * 4.0 > side;
-        tiny = !finite || small(px, under.width()) || small(py, under.height());
-        // The tiles under a tiny area alone: the ones a full frame made for it, zoomed in.
+        let [a, b, c, d, _, _] = to_level.as_coeffs();
+        // Never past the middle of the area.
+        let spread_by = |scale: f64, side: f64| (spread * scale).min(side / 2.0).max(0.0);
+        let own = under.inflate(-spread_by(a.abs() + c.abs(), under.width()), -spread_by(b.abs() + d.abs(), under.height()));
+        tiny = !finite || small(px, own.width()) || small(py, own.height());
+        // The tiles under a tiny area alone: the ones a full frame made for it, zoomed in, where a
+        // piece is spread by less of the image.
         let (px, py) = if tiny { (0.0, 0.0) } else { (px, py) };
+        if tiny {
+            under = own;
+        }
         if finite {
             // An area out of view keeps a pixel at the view's edge.
             let within = |[lo, hi]: [u32; 2], [first, last]: [u32; 2]| [lo.clamp(first, last), hi.clamp(first, last)];
@@ -1064,7 +1092,7 @@ fn window_pixmap(
         let (x, y) = (col * t, row * t);
         let made = lookup(&shown_key(f, tile_key.clone(), grey, tint.clone()), true).or_else(|| {
             let part = images::crop(pm, x, y, t.min(w - x), t.min(h - y))?;
-            Some(shown_pixmap(f, tile_key, Arc::new(part), grey, tint.clone(), blob))
+            shown_pixmap(f, tile_key, Arc::new(part), grey, tint.clone(), blob)
         });
         if let Some(made) = made {
             window.paste(&mut out, &made, (col, row));

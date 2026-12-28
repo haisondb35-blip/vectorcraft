@@ -355,6 +355,11 @@ const MEMBER_KEYS: &[(&str, &str, &[&str])] = &[
     ("object.setLiveShape", "items", &["id", "corners"]),
     ("addon.pathtools.cornerSet", "items", &["id", "anchors"]),
     ("addon.pathtools.cornerRemove", "items", &["id", "anchors"]),
+    ("path.moveAnchors", "with", &["id", "anchors"]),
+    ("object.nudge", "with", &["id", "anchors", "segments"]),
+    ("path.insertAnchor", "with", &["id", "subpath", "segment", "reversed"]),
+    ("path.editSegment", "with", &["id", "subpath", "segment", "reversed"]),
+    ("path.reshapeSegment", "with", &["id", "subpath", "segment", "reversed"]),
 ];
 
 /// Each object in the arrays [`MEMBER_KEYS`] names for command `id` has only the keys it lists, or
@@ -792,8 +797,6 @@ pub const UNCHECKED: &[&str] = &[
     "library.renameGroup",
     "library.use",
     "links.placementOptions",
-    "livePaint.fill",
-    "livePaint.strokeEdge",
     "magicWand.set",
     "object.align",
     "object.blend.make",

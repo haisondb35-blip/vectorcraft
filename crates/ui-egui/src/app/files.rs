@@ -1,5 +1,7 @@
+use std::sync::{Arc, Mutex};
+
 use super::{VectorcraftApp, io, place};
-use crate::services::Inbox;
+use crate::font_studio::import_fonts;
 use craft::host::{Host, PendingPick, PickKind};
 
 impl VectorcraftApp {
@@ -33,8 +35,11 @@ impl VectorcraftApp {
         if self.session.plugin_calls_open() {
             return;
         }
-        fn take(q: Option<&Inbox>) -> Vec<(String, Vec<u8>)> {
+        fn take<T>(q: Option<&Arc<Mutex<Vec<T>>>>) -> Vec<T> {
             q.map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default()
+        }
+        for (row, bytes) in take(self.services.font_inbox.as_ref()) {
+            import_fonts::arrived(self, row, bytes);
         }
         // The page's script is automation.
         let mut arrived: Vec<_> = take(self.services.inbox.as_ref()).into_iter().map(|f| (f, false)).collect();
