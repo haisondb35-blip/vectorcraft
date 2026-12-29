@@ -9522,7 +9522,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vectorcraft"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "block2 0.6.2",
  "chacha20",
@@ -9594,7 +9594,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-addons"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -9620,7 +9620,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-affinity"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-affinity",
  "craft-image-codecs",
@@ -9630,14 +9630,14 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-apischema"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "vectorcraft-brush"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "kurbo 0.13.1",
@@ -9649,7 +9649,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-cad"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "acadrust",
  "craft-docpath",
@@ -9674,7 +9674,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-cli"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft",
  "craft-dwg",
@@ -9700,7 +9700,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-color"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-cms",
  "craft-color-ui",
@@ -9717,7 +9717,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-cut"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-plotter",
@@ -9734,7 +9734,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-doc"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -9763,7 +9763,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-effects"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-cutout",
  "craft-geom",
@@ -9789,7 +9789,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-engine"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "apple-native-keyring-store",
  "brotli 9.1.3",
@@ -9889,7 +9889,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-engine-art"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "vectorcraft-color",
@@ -9901,7 +9901,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-engine-base"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "log",
  "same-file",
@@ -9915,7 +9915,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-engine-test-support"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -9932,7 +9932,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-engine-tests-draw"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "cfb",
  "craft-cdr",
@@ -9976,7 +9976,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-engine-tests-files"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "cfb",
  "craft-cdr",
@@ -10036,7 +10036,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-engine-tests-paint"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "cfb",
  "craft-cdr",
@@ -10082,7 +10082,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-engine-tests-session"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "cfb",
  "craft-cdr",
@@ -10130,7 +10130,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-eps"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-eps",
  "craft-geom",
@@ -10156,7 +10156,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-eps-read"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-eps",
  "craft-geom",
@@ -10188,7 +10188,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-flatten"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -10214,7 +10214,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-font"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "brotli 9.1.3",
  "craft-font-cff2",
@@ -10249,7 +10249,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-format"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-gzip",
@@ -10270,7 +10270,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-freehand"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "flate2",
  "kurbo 0.13.1",
@@ -10280,7 +10280,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-graph"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-pathops",
@@ -10297,7 +10297,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-import"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-cdr",
  "craft-codepage",
@@ -10337,7 +10337,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-js"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "chrono",
  "craft-xml",
@@ -10348,7 +10348,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-mcp"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft",
  "craft-geom",
@@ -10371,7 +10371,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-metafile"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -10389,7 +10389,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-overlay-gpu"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "eframe",
  "egui",
@@ -10399,7 +10399,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-pdf"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "aes 0.8.4",
  "chrono",
@@ -10437,7 +10437,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-plugin-worker"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
@@ -10448,7 +10448,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-plugins"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -10474,7 +10474,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-ql"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -10489,7 +10489,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-quicklook"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "image",
@@ -10501,7 +10501,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-render"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "bytemuck",
  "craft-geom",
@@ -10535,7 +10535,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-script"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "chrono",
  "craft-xml",
@@ -10556,7 +10556,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-scriptcheck"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "proptest",
  "unicode-properties",
@@ -10564,7 +10564,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-svg"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-docpath",
  "craft-geom",
@@ -10597,7 +10597,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-testkit"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -10616,7 +10616,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-text"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft",
  "craft-font-cmap",
@@ -10650,7 +10650,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-text-import"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "cfb",
  "craft-cfb",
@@ -10676,7 +10676,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-three-d"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-pathops",
@@ -10686,7 +10686,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-thumbnail-handler"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "png 0.18.1",
  "windows",
@@ -10695,7 +10695,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-tools"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -10715,7 +10715,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-trace"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
@@ -10728,7 +10728,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-ui-dialogs"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -10759,7 +10759,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-ui-egui"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "brotli 9.1.3",
  "brotli-decompressor 6.3.2",
@@ -10815,7 +10815,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-ui-egui-tests-canvas"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft",
  "craft-geom",
@@ -10845,7 +10845,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-ui-egui-tests-dialogs"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft",
  "craft-dwg",
@@ -10879,7 +10879,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-ui-egui-tests-panels"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft",
  "craft-geom",
@@ -10907,7 +10907,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-web"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft",
  "craft-web-api",
@@ -10931,7 +10931,7 @@ dependencies = [
 
 [[package]]
 name = "vectorcraft-zip"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "flate2",
  "vectorcraft-zip",
@@ -12197,7 +12197,7 @@ checksum = "9440ea3e5aeabb0ac63af70daf835274065238cdd0cec83418f417eae38bacee"
 
 [[package]]
 name = "xtask"
-version = "0.25.38"
+version = "0.25.39"
 dependencies = [
  "craft-fonts-build",
  "serde_json",
