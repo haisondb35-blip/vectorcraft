@@ -106,6 +106,26 @@ fn extras_are_written_flat_in_order() {
     assert_eq!(n.extras(), &NodeExtras::default());
 }
 
+/// A copy of a node has the node's own value of every field, with each switch on by itself, and
+/// shares the appearance and the children.
+#[test]
+fn a_copied_node_keeps_every_field() {
+    let mut n = Node::group(NodeId(5), vec![Arc::new(Node::group(NodeId(6), vec![]))]);
+    n.name = Some("art".into());
+    n.opacity = 0.25;
+    n.blend = BlendMode::Multiply;
+    n.knockout = Knockout::On;
+    n.bbox_angle = 30.0;
+    n.extras_mut().series_index = Some(2);
+    for on in 0..4 {
+        (n.visible, n.locked, n.isolate, n.knockout_shape) = (on == 0, on == 1, on == 2, on == 3);
+        let copy = n.clone();
+        assert_eq!(copy, n);
+        assert!(crate::Shared::ptr_eq(&copy.appearance, &n.appearance));
+        assert!(Arc::ptr_eq(&copy.children().unwrap()[0], &n.children().unwrap()[0]));
+    }
+}
+
 /// An image that shows its inks through the profile its file embeds is saved and read back that
 /// way; an image saved without the field, or with it false, shows them through the working
 /// profile, and the field is not read for other objects.
@@ -1188,6 +1208,25 @@ fn objects_are_read_within_the_node_budget() {
     assert!(with_node_budget(3, read).is_ok());
 }
 
+/// A document read in chunks may hold the objects of one for each of them. Those past the first
+/// chunk's need free memory, and the error names what ran out.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn objects_past_the_first_chunk_need_free_memory() {
+    use crate::source::{Chunks, SPARE_MEMORY, SourceError, with_free};
+    let group = Node::group(NodeId(1), (2..=6).map(|id| Arc::new(Node::group(NodeId(id), vec![]))).collect());
+    let json = serde_json::to_string(&group).unwrap();
+    let read = |max, chunks, free| {
+        with_free(Some(free), None, || with_node_budget_in_chunks(max, Chunks::of(chunks, 1), || serde_json::from_str::<Node>(&json)))
+    };
+    assert_eq!(read(6, 1, 0).unwrap(), group, "one chunk's objects need no look at the memory");
+    assert_eq!(read(2, 3, SPARE_MEMORY + (1 << 20)).unwrap(), group);
+    let why = read(2, 2, SPARE_MEMORY + (1 << 20)).unwrap_err().to_string();
+    assert!(why.contains("more than 4 objects"), "{why}");
+    let why = read(2, 3, SPARE_MEMORY).unwrap_err().to_string();
+    assert!(why.contains(&SourceError::Memory.to_string()), "{why}");
+}
+
 /// An Intertwine member's areas of tier 2 and up are written and read back, and each one counts
 /// against [`with_node_budget`] as an object does, so a file of many empty areas is refused.
 #[test]
@@ -2153,9 +2192,12 @@ fn a_marked_clipping_path_takes_the_text_wrap() {
         *clip = true;
     }
     assert_eq!(group.found_text_wrap(), Some(own));
+    let order = |group: &Node| group.members_with_text_wrap().iter().map(|n| n.id.0).collect::<Vec<_>>();
+    assert_eq!(order(&group), [10, 11], "the stacking order, without options to give");
     group.extras_mut().wrap = Some(wrap);
     let found: Vec<_> = group.members_with_text_wrap().iter().flat_map(|n| text_wraps(n)).collect();
     assert_eq!(found, [(11, wrap)]);
+    assert_eq!(order(&group), [10, 11], "the stacking order");
 }
 
 /// A clipping path that clips to where its members overlap has the text wrap options of the clip group
@@ -2376,16 +2418,23 @@ fn the_fills_of_a_clipping_object_keep_the_strokes_that_outline_stroke_takes() {
         assert!(t.runs.iter().all(|r| r.style.stroke.is_none()), "the fills paint no stroke");
         t.runs.iter().map(|r| r.style.stroke_width).collect::<Vec<_>>()
     };
-    let mut text = Node::new(NodeId(2), NodeKind::Text(Box::new(t)));
-    assert!(!text.clip_paint().fill.unwrap().extras().hidden_text_strokes);
-    text.appearance.effects.push(outline());
-    let fill = text.clip_paint().fill.unwrap();
-    assert!(fill.extras().hidden_text_strokes);
-    assert_eq!(weights(&fill), [4.0, 0.0], "only the first run has a stroke");
-    assert_eq!(fill.clip_paint().fill.unwrap(), fill, "the fills of the fills");
-    let NodeKind::Text(t) = &mut text.kind else { panic!("expected text") };
-    t.xf = Affine::scale_non_uniform(1.0, 2.0);
-    assert!(!text.clip_paint().fill.unwrap().extras().hidden_text_strokes, "type placed unevenly");
+    let plain = Node::new(NodeId(2), NodeKind::Text(Box::new(t)));
+    assert!(!plain.clip_paint().fill.unwrap().extras().hidden_text_strokes);
+    let warp = |measured: bool| crate::Effect { id: "warp.arc".into(), params: serde_json::json!({"strokeBounds": measured}), visible: true };
+    let mut unmeasured = plain.clone();
+    unmeasured.appearance.effects.push(warp(false));
+    assert!(!unmeasured.clip_paint().fill.unwrap().extras().hidden_text_strokes, "a Warp without stroke bounds");
+    for (what, effect) in [("Outline Stroke", outline()), ("a Warp with stroke bounds", warp(true))] {
+        let mut text = plain.clone();
+        text.appearance.effects.push(effect);
+        let fill = text.clip_paint().fill.unwrap();
+        assert!(fill.extras().hidden_text_strokes, "{what}");
+        assert_eq!(weights(&fill), [4.0, 0.0], "{what}: only the first run has a stroke");
+        assert_eq!(fill.clip_paint().fill.unwrap(), fill, "{what}: the fills of the fills");
+        let NodeKind::Text(t) = &mut text.kind else { panic!("expected text") };
+        t.xf = Affine::scale_non_uniform(1.0, 2.0);
+        assert!(!text.clip_paint().fill.unwrap().extras().hidden_text_strokes, "{what}: type placed unevenly");
+    }
 }
 
 #[test]
@@ -2420,6 +2469,27 @@ fn clipping_type_parts_keep_only_their_own_source_paints() {
     assert_eq!(stroked.stroke_plate_source.as_deref(), Some(&stroke));
 }
 
+/// The fill and stroke of type that clips have none of its visible Pathfinder effects, whether the type is
+/// marked as a clipping path or clips as the first member: they would combine its letters once the paint is
+/// art of its own. The other effects and the mark stay.
+#[test]
+fn the_paint_of_clipping_type_leaves_out_its_pathfinder_effects() {
+    let effect = |id: &str, visible| crate::Effect { id: id.into(), params: serde_json::json!({}), visible };
+    let (fill, stroke) = (Paint::solid(Color::BLACK), Paint::solid(Color::WHITE));
+    let style = crate::CharStyle { fill, stroke, stroke_width: 1.0, ..Default::default() };
+    let mut n = Node::new(NodeId(9), NodeKind::Text(Box::new(crate::TextObject::point(Point::ZERO, "HO", style))));
+    let kept = [effect("pathfinder.divide", false), effect("stylize.dropShadow", true)];
+    n.appearance.effects = vec![effect("pathfinder.add", true), kept[0].clone(), kept[1].clone()];
+    for marked in [false, true] {
+        n.set_clipping_path(marked);
+        let paint = n.clip_paint();
+        for part in [paint.fill.unwrap(), paint.stroke.unwrap()] {
+            assert_eq!(part.appearance.effects, kept, "marked: {marked}");
+            assert_eq!(part.is_clipping_path(), marked);
+        }
+    }
+}
+
 /// The groups made of type's frame, as a clipping path's background and apart from the characters,
 /// carry the type's effects but for its visible Pathfinder effects, which would combine the frame with
 /// the characters. The characters keep those, and no other effect, so that they are combined, except in
@@ -2440,6 +2510,15 @@ fn groups_of_a_type_path_leave_out_the_types_pathfinder_effects() {
     assert_eq!(n.separate_type_path().unwrap().appearance.effects, kept);
     assert_eq!(characters(&n), std::slice::from_ref(&add));
     assert_eq!(n.clip_paint().background.unwrap().appearance.effects, kept);
+
+    // After the paint, Subtract leaves the letters as they are, and no group carries it.
+    let mut subtract = effect("pathfinder.subtract", true);
+    subtract.params = serde_json::json!({"afterPaint": true});
+    n.appearance.effects = vec![subtract.clone()];
+    assert!(!n.combines_letters());
+    assert!(n.appearance.effects_on_art().is_empty());
+    n.appearance.effects = vec![subtract, add.clone()];
+    assert!(n.combines_letters());
 
     n.appearance.effects = vec![add.clone()];
     assert!(n.separate_type_path().unwrap().appearance.effects.is_empty());
