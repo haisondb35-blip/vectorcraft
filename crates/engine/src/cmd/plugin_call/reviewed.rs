@@ -73,6 +73,7 @@ pub(super) const ALLOWED: &[&str] = &[
     "addon.pathtools.inscribedCircle",
     "addon.pathtools.inspect",
     "addon.pathtools.mergeEdge",
+    "addon.pathtools.parallelOffset",
     "addon.pathtools.removeKeepShape",
     "addon.pathtools.setAnchor",
     "addon.pathtools.shape.convert",
@@ -366,6 +367,12 @@ pub(super) const ALLOWED: &[&str] = &[
     "object.mesh.movePoints",
     "object.mesh.setPointColor",
     "object.mesh.slidePoint",
+    "object.mockup.info",
+    "object.mockup.make",
+    "object.mockup.release",
+    "object.mockup.relief",
+    "object.mockup.replaceArtwork",
+    "object.mockup.set",
     "object.move",
     "object.newGroup",
     "object.nudge",
@@ -804,6 +811,7 @@ pub(super) const ALLOWED: &[&str] = &[
 /// render plate previews, or hand an image to a Concept to Vector provider and its results.
 pub(super) const DENIED: &[&str] = &[
     "addon.cleanup.splitText",
+    "addon.pathtools.closestDistance",
     "addon.pathtools.movePointsTogether",
     "addon.pathtools.shape.basicShape",
     "addon.pen.nextSegment",

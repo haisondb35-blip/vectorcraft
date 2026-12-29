@@ -152,6 +152,7 @@ impl Session {
             depth: 0,
             suppress_step_subject: false,
             replaying: false,
+            drawn_by_hand: false,
             shape_drawn: false,
             prefs_resets: Vec::new(),
             setter: vectorcraft_doc::process_setting::Setter::unique(),
@@ -229,6 +230,8 @@ impl Session {
             weight_given_back: None,
             explicit_undo_group: None,
             batch_stash: None,
+            action_art: None,
+            step_art: Vec::new(),
             rotate_pivot_rel: None,
             closed: Default::default(),
             batch_step_prefix: None,
@@ -281,6 +284,7 @@ impl Session {
             feeds_samples: false,
             tool_drag: None,
             ended_gesture: false,
+            pressed_art_in: None,
             press_drag: None,
             press_options: None,
             press_options_stored: false,
@@ -295,6 +299,7 @@ impl Session {
             link_search: None,
             search_rules: None,
             deferred_overlay_cache: None,
+            original_outlines: None,
             search_threads: None,
             link_stamps: Default::default(),
             link_scan: None,
@@ -1036,6 +1041,9 @@ impl Session {
         doc.resolve_inline_art();
         // Ruler guides a reader left in the saved list become nodes on their layers.
         doc.guides_into_nodes();
+        // Clipping paths go on top of their art, where Make Clipping Mask leaves them, whatever
+        // file the document came from (after the ruler guides: they go under them).
+        vectorcraft_format::put_clipping_paths(&mut doc, vectorcraft_doc::ClippingPathAt::Top);
         cmd::dimension::conform(&mut doc);
         // Type in no thread numbers its list paragraphs from 1 (an edit checks only what it changed).
         cmd::threads::restart_all_unthreaded_counts(&mut doc);
@@ -1074,6 +1082,7 @@ impl Session {
         cmd::compositefonts::filter_loaded(&mut doc);
         doc.resolve_inline_art();
         doc.guides_into_nodes();
+        vectorcraft_format::put_clipping_paths(&mut doc, vectorcraft_doc::ClippingPathAt::Top);
         cmd::dimension::conform(&mut doc);
         cmd::threads::restart_all_unthreaded_counts(&mut doc);
         vectorcraft_tools::distort::perspective::PerspectiveGrid::end_positioning(&mut doc);

@@ -27,6 +27,8 @@ testing = ["craft/ui-testing", "vectorcraft-text/test-fonts", "vectorcraft-plugi
 craft-sync = { path = "../craft-sync" }
 craft = { workspace = true, features = [
     "ui",
+    # The framework's stack uses egui's own default faces, which egui's `default_fonts` below embeds already.
+    "ui-egui_fonts",
     "artcraft-ui",
     "automation",
     "cms",
@@ -43,6 +45,7 @@ craft = { workspace = true, features = [
     "pdf",
     "platform",
     "platform-clipboard",
+    "platform-drag-out",
     "print",
     "quit",
     "settings",
@@ -128,6 +131,7 @@ craft = { workspace = true, features = [
 chrono = { workspace = true, features = ["clock"] }
 # The USB, serial, network and file ports the Cut dialog's Send sends a job through.
 vectorcraft-cut = { workspace = true, features = ["device"] }
+vectorcraft-quicklook = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The status bar's Date and Time readout reads the page's clock with this crate in the web build. It
@@ -177,6 +181,9 @@ wat = { workspace = true }
 brotli = { version = "9", default-features = false, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# The stand-in window of the tests that drag art into another app. MIT OR Apache-2.0 OR Zlib, already in the build
+# through craft-platform.
+raw-window-handle = "0.6"
 toml = "1"
 
 [build-dependencies]

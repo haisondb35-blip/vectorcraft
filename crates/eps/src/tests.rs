@@ -133,6 +133,39 @@ fn editable_eps_matches_visible_or_print_only_pages_by_their_writer() {
     }
 }
 
+/// The page art of an EPS whose editing data has one more object goes on the layers its page draws: on one
+/// that doesn't print too in our own editable EPS, and not in another app's, where it comes in empty.
+#[test]
+fn page_art_goes_on_nonprinting_layers_only_where_the_page_draws_them() {
+    let blue = |doc: &mut Document, layer, bounds| {
+        let art = path(doc, shapes::rectangle(bounds), Paint::solid(Color::rgb(0.0, 0.0, 1.0)), Paint::None, 0.0);
+        doc.insert(Some(layer), usize::MAX, art).unwrap();
+    };
+    let mut doc = doc_with(|d| vec![red_rect(d)]);
+    let mut notes = Node::layer(doc.alloc_id(), "Notes", vectorcraft_doc::LayerColor::Preset(0));
+    let NodeKind::Layer { printable, .. } = &mut notes.kind else { panic!("the notes must be a layer") };
+    *printable = false;
+    let notes = doc.insert(None, usize::MAX, notes).unwrap();
+    blue(&mut doc, notes, Rect::new(10.0, 110.0, 90.0, 190.0));
+    let mut edited = doc.clone();
+    let art = edited.layers[0].id;
+    blue(&mut edited, art, Rect::new(110.0, 110.0, 190.0, 190.0));
+    let mut printed = doc.clone();
+    printed.node_mut(notes).unwrap().visible = false;
+
+    let creator = concat!("%%Creator: VectorCraft ", env!("CARGO_PKG_VERSION"));
+    for (page, writer, on_notes) in [(&doc, creator, 1), (&printed, "%%Creator: Print-to-file fixture", 0)] {
+        let options = opts(page);
+        let (editing, _) = eps_editing_data(&edited, &AiEditingOptions::default(), options.region).unwrap();
+        let file = export(page, &EpsOptions { editing: Some(editing), ..options }, None, None).unwrap();
+        let read = import_with(text(&file).replacen(creator, writer, 1).as_bytes(), true).unwrap();
+        assert!(read.warnings.iter().any(|w| w.starts_with("the file's layers weren't read")), "{writer}: {:?}", read.warnings);
+        let layers: Vec<_> = read.document.layers.iter().map(|l| (l.name.as_deref().unwrap(), l.children().unwrap().len())).collect();
+        assert_eq!(layers, [("Layer 1", 1), ("Notes", on_notes)], "{writer}: {:?}", read.warnings);
+        assert_eq!(read.warnings.iter().any(|w| w.ends_with("the layers its page doesn't draw come in empty")), on_notes == 0, "{writer}");
+    }
+}
+
 #[test]
 fn editable_eps_keeps_template_art_out_of_its_visible_page_comparison() {
     let mut doc = doc_with(|d| vec![red_rect(d)]);
@@ -253,6 +286,8 @@ fn editable_area_roundtrip(board: Rect, page: Rect, origin: Point) {
     let mut d = doc_with(|d| {
         let mut text = TextObject::point(Point::ZERO, "Editable area", CharStyle::default());
         text.kind = TextKind::Area { frame: PathData::single(SubPath::polyline(&points, true)) };
+        // New area type measures its lines so in a frame of another shape than a rectangle, as the file does.
+        text.cap_height_lines = true;
         vec![Node::new(d.alloc_id(), NodeKind::Text(Box::new(text)))]
     });
     d.artboards[0].rect = board;
@@ -2231,8 +2266,8 @@ fn a_gradient_between_two_spot_inks_defined_in_rgb_opens_with_its_colors_between
 
 /// Level 2 writes a gradient between two spot inks in process colors, and Level 3 in a DeviceN
 /// space. All along it both show the inks printed over each other, as the document does, for inks
-/// defined in RGB. For inks defined in CMYK Level 2 does too, and Level 3 has the even mix of the
-/// inks' amounts.
+/// defined in RGB or Lab. For inks defined in CMYK Level 2 does too, and Level 3 has the even mix of
+/// the inks' amounts.
 #[test]
 fn a_gradient_between_two_spot_inks_has_the_same_middle_at_both_levels() {
     let (navy, moss) = (Color::rgb(0.0, 0.0, 0.3), Color::rgb(0.0, 0.3, 0.0));
@@ -2272,6 +2307,28 @@ fn a_gradient_between_two_spot_inks_has_the_same_middle_at_both_levels() {
                 }
             };
             holds(&read, &|t| channels(shown.sample(t).0));
+
+            // Two Lab inks multiply their light (X, Y and Z), and the file has the canvas's RGB colors.
+            // So it does where that light is past the range of b, and where a third ink, defined in
+            // RGB, has all three multiply their RGB colors.
+            let (coral, sage) = (Color::lab(55.0, 60.0, 40.0), Color::lab(70.0, -30.0, 25.0));
+            let (violet, azure) = (Color::lab(90.0, 100.0, -128.0), Color::lab(90.0, -20.0, -128.0));
+            for (inks, in_lab) in [
+                (vec![("Coral Ink", coral), ("Sage Ink", sage)], true),
+                (vec![("Violet Ink", violet), ("Deep Azure Ink", azure)], true),
+                (vec![("Coral Ink", coral), ("Sage Ink", sage), ("Navy Ink", navy)], false),
+            ] {
+                let last = (inks.len() - 1) as f32;
+                let stops = inks.iter().enumerate().map(|(i, (name, color))| spot_stop(i as f32 / last, name, *color, 1.0)).collect();
+                let mut d = spot_gradient_doc_of(Gradient::new(kind, stops));
+                d.swatches.extend(inks.iter().map(|(name, color)| spot_swatch(name, *color)));
+                let Some(Paint::Gradient(g)) = fill_paints(&d).pop() else { panic!("the document has the gradient") };
+                let shown = vectorcraft_doc::inks::shown_gradient(&d, &g.gradient).unwrap();
+                // Halfway between the first two inks.
+                assert_eq!(matches!(shown.sample_keep_model(0.5 / last).0, Color::Lab { .. }), in_lab, "{shown:?}");
+                let out = export(&d, &EpsOptions { level, compatible_gradients: true, ..opts(&d) }, None, None).unwrap();
+                holds(&import(&out.bytes).unwrap().document, &|t| shown.sample(t).0.to_rgb().to_vec());
+            }
 
             let (read, d) = bands(vec![spot_stop(0.0, "Gold Ink", GOLD, 1.0), spot_stop(1.0, "Leaf Ink", LEAF, 1.0)]);
             let even = |t: f32| -> Vec<f32> { channels(GOLD).iter().zip(channels(LEAF)).map(|(a, b)| a + (b - a) * t).collect() };
