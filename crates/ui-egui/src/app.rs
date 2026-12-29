@@ -1172,7 +1172,10 @@ impl VectorcraftApp {
                     crate::assistant::side_pane(app, ui);
                 }
                 let t0 = monotonic_ms();
-                panel_docking::show(app, ui, cx.shell().as_ref());
+                // The dock lays out in the room the assistant pane leaves: laid out over the pane, it took the clicks
+                // meant for the message box, and the keys typed next with them.
+                let left = ui.available_rect_before_wrap();
+                ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| panel_docking::show(app, ui, cx.shell().as_ref()));
                 app.spans.next_dock_ms += monotonic_ms() - t0;
                 crate::place::window_files(app, ui);
             });

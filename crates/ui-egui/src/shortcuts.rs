@@ -27,6 +27,10 @@ pub(crate) use switches::end as end_held_switches;
 /// command runs as its menu item does. While the window is stopped after an error, only the commands their gate lets
 /// through run. The command of a key whose text was typed ([`crate::caches::CanvasCache::typed_first_text`]) does not run.
 pub(crate) fn run_fired(app: &mut VectorcraftApp, ctx: &egui::Context, fired: &Fired) {
+    // The assistant's message box keeps the keys typed in it.
+    if fired.source == FireSource::Key && fired.phase == FirePhase::Press && crate::assistant::typing_in_box(app, ctx) {
+        return;
+    }
     // Alt alone types characters (Option on macOS), so it counts with the plain keys. So does a chord with AltGr held.
     if let Some(right_alt) = &app.canvas.typed_first_text
         && fired.source == FireSource::Key
