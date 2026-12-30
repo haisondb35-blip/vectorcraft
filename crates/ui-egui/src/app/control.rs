@@ -346,6 +346,8 @@ impl VectorcraftApp {
         if let Some(dialogs) = self.dialogs() {
             dialogs.with(|host| channel.poll_held(host));
         }
+        // An accepted OK that only unlocked a PDF keeps its dialog, which the next request can reach.
+        crate::dialogs::import_pdf::turn_to_pages(self);
         self.forward_held();
         // A capture is issued only after passes settle it, and an idle window runs none; a hidden
         // one runs only this logic unless asked to paint. Newly opened targets also need a UI pass
