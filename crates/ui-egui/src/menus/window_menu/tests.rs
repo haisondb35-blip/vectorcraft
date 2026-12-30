@@ -110,7 +110,8 @@ fn one_list_has_every_panel_bar_and_library_at_the_top_level() {
     set_current(Lang::EN);
     let menu = window(true);
     let top = labels(&menu);
-    let bars = ["Control", "Document Bar", "Status Bar", "Help Bar", "Contextual Task Bar", "Quick Pen Toolbar", "Claude", "Tools", "Toolbars"].map(Some);
+    let bars =
+        ["Control", "Document Bar", "Status Bar", "Help Bar", "Contextual Task Bar", "Quick Pen Toolbar", "Claude", "Tools", "Toolbars"].map(Some);
     assert!(top.windows(bars.len()).any(|rows| rows == bars), "{top:?}");
     let libraries = [None, Some("Brush Libraries"), Some("Graphic Style Libraries"), Some("Swatch Libraries"), Some("Symbol Libraries"), None];
     assert!(top.windows(libraries.len()).any(|rows| rows == libraries), "{top:?}");
