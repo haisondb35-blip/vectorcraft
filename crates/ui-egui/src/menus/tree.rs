@@ -45,9 +45,6 @@ pub struct Listed {
     pub svg_filters: Vec<String>,
     /// Type › Recent Fonts: the font names in slot order. While the list is empty, a disabled "No Recent Fonts" row shows.
     pub recent_fonts: Vec<String>,
-    /// Whether Window leaves out Generate Image: the window has no ArtCraft account page, or Use ArtCraft in This App is
-    /// off.
-    pub hide_generate_image: bool,
     /// Whether Window moves items from Color Tools, Object Tools, Images, Output, Web and Scripting, and Artwork
     /// Libraries to its top level, along with the bars in Toolbars and Fonts and Retype in Type
     /// (User Interface › Menus › Show All Panels in One List).
@@ -64,7 +61,6 @@ impl Listed {
             toolbars: app.ui.custom_toolbars.iter().map(|b| b.name.clone()).collect(),
             svg_filters: app.session.active().map(|st| crate::dialogs::svg_filter::own_names(&st.doc.svg_filters)).unwrap_or_default(),
             recent_fonts: app.recent_fonts().to_vec(),
-            hide_generate_image: !crate::artcraft_generate::listed(app),
             panels_in_one_list: app.session.prefs.window_panels_in_one_list,
         }
     }
@@ -597,6 +593,7 @@ fn built_in_tree(english_names: bool, listed: &Listed) -> Vec<(&'static str, Vec
                 c("Find Font…", "type.findFont"),
                 c("Compare Fonts…", crate::dialogs::compare_fonts::CMD),
                 c("Add Font Files…", "type.addSessionFonts").platforms(Platforms::WEB),
+                c("Added Fonts…", crate::dialogs::added_fonts::COMMAND).platforms(Platforms::WEB),
                 c("Composite Fonts…", crate::dialogs::composite_fonts::COMMAND),
                 c("Kinsoku Shori Settings…", crate::dialogs::kinsoku_sets::COMMAND),
                 c("Mojikumi Settings…", crate::dialogs::mojikumi_sets::COMMAND),
