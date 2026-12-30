@@ -294,7 +294,11 @@ const ROWS: &[Row] = &[
         tests: false,
         instead: "`craft::ui::layout_components::Grid`",
         reason: "it puts its cells one under another where they do not fit beside each other",
-        keeps: &[],
+        keeps: &[Keep {
+            file: "crates/ui-egui/src/assistant.rs",
+            function: "api_settings",
+            why: "the settings form of the Claude pane, whose two columns fit its fixed-width side pane",
+        }],
         older: &[],
     },
     Row {
@@ -338,6 +342,31 @@ const ROWS: &[Row] = &[
             },
             Keep { file: "crates/ui-egui/src/io/export.rs", function: "open_original", why: "it is a shared method" },
             Keep { file: "crates/ui-egui/src/original_editor.rs", function: "launch", why: "`open_original` calls it after the check" },
+            Keep {
+                file: "crates/ui-egui/src/assistant.rs",
+                function: "Assistant::sign_in",
+                why: "starts the person's own Claude or Codex program from the Claude pane, a window the person works in; no control request starts it",
+            },
+            Keep {
+                file: "crates/ui-egui/src/assistant.rs",
+                function: "Assistant::install",
+                why: "starts the person's own Claude or Codex program from the Claude pane, a window the person works in; no control request starts it",
+            },
+            Keep {
+                file: "crates/ui-egui/src/assistant.rs",
+                function: "login_status",
+                why: "asks the person's own Claude or Codex program whether it is signed in, and opens no file",
+            },
+            Keep {
+                file: "crates/ui-egui/src/assistant.rs",
+                function: "launch",
+                why: "starts the person's own Claude or Codex program from the Claude pane, a window the person works in; no control request starts it",
+            },
+            Keep {
+                file: "crates/ui-egui/src/assistant/api.rs",
+                function: "native::launch",
+                why: "starts the person's own Claude or Codex program from the Claude pane, a window the person works in; no control request starts it",
+            },
             Keep {
                 file: "crates/ui-egui/src/prefs_dialog/model.rs",
                 function: "shown_here",
@@ -402,6 +431,11 @@ const ROWS: &[Row] = &[
                 file: "crates/js/src/interp.rs",
                 function: "random_seed_from",
                 why: "`Math.random` cannot fail, so it still gets a seed when the system has no random numbers",
+            },
+            Keep {
+                file: "crates/ui-egui/src/assistant.rs",
+                function: "random_token",
+                why: "the token of the Claude pane's own control channel on this machine, which falls back to a hash of the time when the system has no random numbers",
             },
         ],
         older: &[],

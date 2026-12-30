@@ -81,6 +81,11 @@ type Direct<'a> = (&'a str, &'a [(&'a str, usize)], &'a str);
 /// The calls that need no check. Lower a number when a call goes, and take a function off when its last
 /// call does.
 const DIRECT: &[Direct<'_>] = &[
+    (
+        "crates/ui-egui/src/assistant/embed.rs",
+        &[("read", 2)],
+        "reads the conversation saved in a document for the Claude pane of the person's own window, not for a request of automation",
+    ),
     ("crates/engine/src/cmd/arrowheads.rs", &[("edit", 1), ("read", 1), ("same_file", 1)], "the arrowheads file in the app's own folder"),
     ("crates/engine/src/cmd/bevels.rs", &[("edit", 1)], "makes the app's own folder of the bevels file"),
     (
@@ -203,6 +208,12 @@ const OWN_FILES: &[(&str, &str)] = &[
     ("crates/engine/src/store.rs", "the preferences folder; the callers of `open_plain` and `open_no_link` check the open file"),
     ("crates/engine/src/store/grant_keys.rs", "the preferences folder"),
     ("crates/ui-dialogs/src/preview_folders.rs", "the folders of browser previews"),
+    ("crates/ui-egui/src/assistant.rs", "the assistant's own AI folder and its work folder for the Claude pane"),
+    ("crates/ui-egui/src/assistant/api.rs", "the assistant settings file in the AI folder"),
+    (
+        "crates/ui-egui/src/assistant/memory.rs",
+        "the remembered conversations in the AI folder and the folder where the Craft apps list their assistants",
+    ),
 ];
 
 /// Fails when shipped code reads or writes a file directly in a way that [`DIRECT`] does not allow.
