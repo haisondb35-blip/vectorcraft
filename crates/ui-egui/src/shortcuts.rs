@@ -34,11 +34,9 @@ pub(crate) fn run_fired(app: &mut VectorcraftApp, ctx: &egui::Context, fired: &F
     if fired.source == FireSource::Key && fired.phase == FirePhase::Press && crate::assistant::typing_in_box(app, ctx) {
         return;
     }
-    // Alt alone types characters (Option on macOS), so it counts with the plain keys. So does a chord with AltGr held.
-    if let Some(right_alt) = &app.canvas.typed_first_text
-        && fired.source == FireSource::Key
+    if fired.source == FireSource::Key
         && fired.phase != FirePhase::Release
-        && (!(fired.mods.cmd || fired.mods.ctrl) || fired.mods.alt && right_alt.as_ctrl_alt && right_alt.held_at(fired.place))
+        && app.canvas.typed_first_text.as_ref().is_some_and(|first| first.took(fired))
     {
         return;
     }
@@ -64,27 +62,7 @@ pub(crate) fn run_fired(app: &mut VectorcraftApp, ctx: &egui::Context, fired: &F
         craft::ui::runtime::commands::fire(ctx, CommandRef::new("edit.select_all"), FireSource::Menu);
         return;
     }
-    // A menu's Cut, Copy or Paste that no framework part took, while an egui text field has the keys, goes to that
-    // field as its clipboard event, as its keys would; Paste pastes the text of a Copy's formats, written first, or
-    // nothing when they could not be written and have no text ([`VectorcraftApp::field_paste_text`]). While another app
-    // holds the clipboard open, the status bar says why nothing is pasted.
-    if fired.source == FireSource::Menu
-        && let Some(field) = ctx.memory(|m| m.focused()).filter(|&id| egui::TextEdit::load_state(ctx, id).is_some())
-        && let Some(event) = match fired.command.id.as_str() {
-            "edit.copy" => Some(egui::Event::Copy),
-            "edit.cut" => Some(egui::Event::Cut),
-            "edit.paste" | "edit.pasteWithoutFormatting" => match app.field_paste_text() {
-                Ok(text) => text.map(egui::Event::Paste),
-                busy => {
-                    app.text_or_paste_error(busy);
-                    return;
-                }
-            },
-            _ => None,
-        }
-    {
-        ctx.memory_mut(|m| m.request_focus(field));
-        ctx.input_mut(|i| i.events.push(event));
+    if fired.source == FireSource::Menu && menu_clipboard_to_field(app, ctx, &fired.command.id) {
         return;
     }
     let renamed;
@@ -148,14 +126,13 @@ pub(crate) fn run_fired(app: &mut VectorcraftApp, ctx: &egui::Context, fired: &F
     // again, which ends the gesture. The view's own zoom keys navigate without ending the gesture, as the canvas's
     // commands did. A window stopped after an error draws no canvas to end the gesture on: its commands save and close.
     // Behind an error in place of the canvas no Escape reaches the gesture, which a client started: the key ends it.
-    let waits = |app: &VectorcraftApp| {
-        fired.source == FireSource::Key
-            && fired.phase != FirePhase::Release
-            && !app.window_stopped()
-            && (crate::canvas::busy_tool(app) || crate::panels::retype::scan::dragging(app))
-            && !matches!(command.id.as_str(), "view.zoomIn" | "view.zoomOut")
-    };
-    if waits(app) && crate::doc_windows::current_stopped(app) {
+    // Text that a client loaded there from a port holds up no key, and the key drops it.
+    let may_wait = fired.source == FireSource::Key
+        && fired.phase != FirePhase::Release
+        && !app.window_stopped()
+        && !matches!(command.id.as_str(), "view.zoomIn" | "view.zoomOut");
+    let waits = |app: &VectorcraftApp| may_wait && (crate::canvas::busy_tool(app) || crate::panels::retype::scan::dragging(app));
+    if may_wait && (waits(app) || app.session.tool_holds_loaded_text()) && crate::doc_windows::current_stopped(app) {
         app.end_canvas_work();
         if crate::panels::retype::scan::dragging(app) {
             crate::panels::retype::scan::escape(app);
@@ -261,6 +238,32 @@ pub(crate) fn run_fired(app: &mut VectorcraftApp, ctx: &egui::Context, fired: &F
     }
 }
 
+/// A menu's Cut, Copy or Paste that no framework part took, while an egui text field has the keys, goes to that
+/// field as its clipboard event, as its keys would; Paste pastes the text of a Copy's formats, written first, or
+/// nothing when they could not be written and have no text ([`VectorcraftApp::field_paste_text`]). While another app
+/// holds the clipboard open, the status bar says why nothing is pasted. Returns whether the command is done.
+fn menu_clipboard_to_field(app: &mut VectorcraftApp, ctx: &egui::Context, id: &str) -> bool {
+    let Some(field) = ctx.memory(|m| m.focused()).filter(|&id| egui::TextEdit::load_state(ctx, id).is_some()) else {
+        return false;
+    };
+    let event = match id {
+        "edit.copy" => Some(egui::Event::Copy),
+        "edit.cut" => Some(egui::Event::Cut),
+        "edit.paste" | "edit.pasteWithoutFormatting" => match app.field_paste_text() {
+            Ok(text) => text.map(egui::Event::Paste),
+            busy => {
+                app.text_or_paste_error(busy);
+                return true;
+            }
+        },
+        _ => None,
+    };
+    let Some(event) = event else { return false };
+    ctx.memory_mut(|m| m.request_focus(field));
+    ctx.input_mut(|i| i.events.push(event));
+    true
+}
+
 /// The right Alt key during one pass.
 #[derive(Clone, Debug)]
 pub(crate) struct RightAlt {
@@ -299,6 +302,28 @@ impl RightAlt {
             }
         }
         held.unwrap_or(self.down_after)
+    }
+}
+
+/// The keys of the pass that typed the first text of an edit ([`crate::type_editing::show`]).
+#[derive(Clone, Debug)]
+pub(crate) struct FirstText {
+    pub(crate) right_alt: RightAlt,
+    /// The places, among the pass's events, of the presses that typed and deleted nothing there, of those keys' releases and
+    /// of the clipboard events sent in place of a key.
+    pub(crate) idle: Vec<usize>,
+}
+
+impl FirstText {
+    /// Whether the key or the text that fired `fired` typed or deleted text, so the command does not run. A chord with Cmd
+    /// or Ctrl types only while AltGr is held. A shortcut at the place of no key event came from text, as an on-screen
+    /// keyboard sends it.
+    fn took(&self, fired: &Fired) -> bool {
+        if fired.mods.cmd || fired.mods.ctrl {
+            fired.mods.alt && self.right_alt.as_ctrl_alt && self.right_alt.held_at(fired.place)
+        } else {
+            fired.place.is_none_or(|place| !self.idle.contains(&place))
+        }
     }
 }
 

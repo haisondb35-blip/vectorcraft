@@ -86,8 +86,7 @@ const DIRECT: &[Direct<'_>] = &[
         &[("read", 2)],
         "reads the conversation saved in a document for the Claude pane of the person's own window, not for a request of automation",
     ),
-    ("crates/engine/src/cmd/arrowheads.rs", &[("edit", 1), ("read", 1), ("same_file", 1)], "the arrowheads file in the app's own folder"),
-    ("crates/engine/src/cmd/bevels.rs", &[("edit", 1)], "makes the app's own folder of the bevels file"),
+    ("crates/engine/src/cmd/arrowheads.rs", &[("read", 1), ("same_file", 1)], "the arrowheads file in the app's own folder"),
     (
         "crates/engine/src/cmd/fileinfo.rs",
         &[("save_template", 1), ("template_bytes", 2), ("template_files", 1)],
