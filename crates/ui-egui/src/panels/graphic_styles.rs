@@ -685,6 +685,7 @@ fn panel_body(app: &mut VectorcraftApp, ui: &mut Ui, store: &'static str, column
     // own, so a rename open in a row does not move into a tile.
     let browser_id = ui.make_persistent_id(("graphic-styles-browser", uid, reverts, in_place));
     let list = PresetBrowser::<StyleKey>::list_id(browser_id);
+    crate::graphics::note_drawing(ui.ctx(), list);
     let takes_object = move |drag: &PanelDrag, _: &DropAt<StyleKey>| dropped_object(drag, uid, reverts).is_some();
     // A style dragged from this panel's list.
     let ours = move |drag: &ListDrag<StyleKey>| drag.list == list;
@@ -1025,7 +1026,9 @@ fn style_chip(app: &mut VectorcraftApp, ui: &mut Ui, open: bool) -> Option<Butto
         Some(name) => chip.description(name),
         None => chip,
     };
-    Some(chip.show(ui))
+    let chip = chip.show(ui);
+    crate::graphics::note_drawing(ui.ctx(), chip.response.id);
+    Some(chip)
 }
 
 /// A new style from the selection, first asking for its name (`ask`) in Graphic Style Options.
@@ -1601,6 +1604,7 @@ mod tests {
 
     #[test]
     fn thumbnails_are_versioned_by_look_and_change_when_a_style_changes() {
+        let _steady = vectorcraft_plugins::steady::steady_plugins();
         let mut app = app();
         let mut panel = GraphicStylesPanel::default();
         let request = ThumbRequest::for_cell(40.0, 1.0);
@@ -1682,6 +1686,7 @@ mod tests {
 
     #[test]
     fn a_library_style_with_a_brushed_stroke_tracks_the_whole_brush_list() {
+        let _steady = vectorcraft_plugins::steady::steady_plugins();
         let mut stroke = StrokeLayer::new(Paint::solid(Color::BLACK), 1.0);
         let plain = GraphicStyle::new("Plain", Appearance { items: vec![AppearanceItem::Stroke(stroke.clone())], ..Default::default() });
         stroke.brush = Some("Nib".into());

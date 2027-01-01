@@ -17,6 +17,7 @@ mod nested_patterns;
 mod overprint_tiles;
 mod reads_back;
 mod scaled_patterns;
+mod symbol_limit;
 
 /// A 200 × 200 pt document whose first layer holds what `nodes` makes.
 fn doc_with(nodes: impl FnOnce(&mut Document) -> Vec<Node>) -> Document {
@@ -1233,6 +1234,31 @@ fn art_at_opacity_0_is_not_painted() {
     assert!(!page.contains("0 1 0 rg"), "nothing at opacity 0 is painted: {page}");
 }
 
+/// Zero-opacity character paints are omitted independently, but a partial paint still has the opaque EPS fallback.
+#[test]
+fn invisible_character_paints_do_not_draw_in_eps() {
+    use vectorcraft_doc::{CharStyle, TextObject};
+    for (fill_opacity, stroke_opacity) in [(0.0, 0.4), (0.4, 0.0)] {
+        let d = doc_with(|d| {
+            let style = CharStyle {
+                size: 30.0,
+                fill: Paint::solid(Color::rgb(1.0, 0.0, 0.0)),
+                fill_opacity,
+                stroke: Paint::solid(Color::rgb(0.0, 1.0, 0.0)),
+                stroke_opacity,
+                stroke_width: 2.0,
+                ..CharStyle::default()
+            };
+            vec![Node::new(d.alloc_id(), NodeKind::Text(Box::new(TextObject::point(Point::new(20.0, 100.0), "AB", style))))]
+        });
+        let out = export(&d, &opts(&d), None, None).unwrap();
+        let page = checked_page(&text(&out));
+        assert_eq!(page.contains("1 0 0 rg"), fill_opacity > 0.0, "{page}");
+        assert_eq!(page.contains("0 1 0 rg"), stroke_opacity > 0.0, "{page}");
+        assert!(out.warnings.iter().any(|w| w.contains("written opaque")), "{:?}", out.warnings);
+    }
+}
+
 #[test]
 fn spot_colours_are_separations_and_overprints_are_kept_or_dropped() {
     let mut d = doc_with(|_| vec![]);
@@ -1752,6 +1778,82 @@ fn spot_gradients_to_rgb_stops_along_and_across_strokes_leave_the_ink_out() {
         assert_eq!(warned(&out.warnings, SEPARATED), usize::from(keeps), "{mode:?}: {:?}", out.warnings);
         assert_eq!(warned(&out.warnings, INK_LEFT_OUT), usize::from(!keeps), "{mode:?}: {:?}", out.warnings);
     }
+}
+
+/// The outline of a square stroked with a gradient of `stops` along or across it (`mode`), in a document with
+/// the spot swatches Gold Ink and Leaf Ink.
+fn stroked_doc(stops: Vec<GradientStop>, mode: vectorcraft_doc::StrokeGradientMode) -> Document {
+    let mut d = doc_with(|_| vec![]);
+    d.swatches.extend([spot_swatch("Gold Ink", GOLD), spot_swatch("Leaf Ink", LEAF)]);
+    let paint = Paint::Gradient(Box::new(GradientPaint::new(Gradient::new(GradientKind::Linear, stops))));
+    let mut n = path(&mut d, shapes::rectangle(Rect::new(40.0, 40.0, 160.0, 160.0)), Paint::None, paint, 8.0);
+    n.appearance.stroke_mut().unwrap().gradient_mode = mode;
+    d.insert(Some(d.layers[0].id), 0, n).unwrap();
+    d
+}
+
+/// Each slice of a gradient along or across a stroke is in the spot inks of the whole gradient, with their
+/// tints where it ends between two stops and at a midpoint off center. At Level 2 a gradient of one spot ink
+/// is a stepped fill in its tints.
+#[test]
+fn the_slices_of_a_spot_gradient_along_or_across_a_stroke_keep_its_inks() {
+    use vectorcraft_doc::StrokeGradientMode::{Across, Along};
+    let gold = |offset: f32, tint: f32| spot_stop(offset, "Gold Ink", GOLD, tint);
+    let moved = GradientStop { midpoint: 0.25, ..gold(0.0, 1.0) };
+    for (case, stops, mode, space, tints) in [
+        ("one ink along", vec![gold(0.0, 1.0), gold(1.0, 0.5)], Along, "VCsp0", vec!["/C0 [1] /C1 [0.875]", "/C0 [0.625] /C1 [0.5]"]),
+        ("one ink across", vec![moved, gold(1.0, 0.5)], Across, "VCsp0", vec!["/Bounds [0.25 ]", "/C0 [1] /C1 [0.75]", "/C0 [0.75] /C1 [0.5]"]),
+        (
+            "two inks along",
+            vec![gold(0.0, 1.0), spot_stop(1.0, "Leaf Ink", LEAF, 1.0)],
+            Along,
+            "VCdn0",
+            vec!["/C0 [1 0] /C1 [0.75 0.25]", "/C0 [0.75 0.25] /C1 [0.5 0.5]", "/C0 [0.25 0.75] /C1 [0 1]"],
+        ),
+        (
+            "a spot ink and magenta along",
+            vec![gold(0.0, 1.0), GradientStop::new(1.0, Color::cmyk(0.0, 1.0, 0.0, 0.0))],
+            Along,
+            "VCdn0",
+            vec!["/C0 [0 1] /C1 [0.25 0.75]", "/C0 [0.5 0.5] /C1 [0.75 0.25]"],
+        ),
+    ] {
+        let d = stroked_doc(stops, mode);
+        let out = export(&d, &opts(&d), None, None).unwrap();
+        let page = checked_page(&text(&out));
+        let missing: Vec<_> = tints.into_iter().filter(|tint| !page.contains(tint)).collect();
+        assert!(missing.is_empty(), "{case}: {missing:?} in {page}");
+        let shadings = page.matches("/ShadingType 2").count();
+        assert!(shadings >= 4, "{case}: {page}");
+        assert_eq!(page.matches(&format!("/ColorSpace {space} ")).count(), shadings, "{case}: {page}");
+        assert!(!out.warnings.iter().any(|w| w.contains("spot")), "{case}: {:?}", out.warnings);
+    }
+    // The slices between two spot inks are in RGB there.
+    let azure = |offset: f32, tint: f32| spot_stop(offset, "Azure Ink", AZURE, tint);
+    let rose = spot_stop(1.0, "Rose Ink", ROSE, 1.0);
+    for (stops, rgb) in [(vec![azure(0.0, 1.0), azure(1.0, 0.5)], false), (vec![azure(0.0, 1.0), azure(0.5, 0.5), rose], true)] {
+        let mut d = stroked_doc(stops, Along);
+        d.swatches.extend([spot_swatch("Azure Ink", AZURE), spot_swatch("Rose Ink", ROSE)]);
+        let out = export(&d, &EpsOptions { level: Level::Two, ..opts(&d) }, None, None).unwrap();
+        let page = checked_page(&text(&out));
+        assert!(page.contains("VCsp0 setcolorspace ") && !page.contains(" k\n"), "{page}");
+        assert_eq!(page.contains(" rg\n"), rgb, "{page}");
+    }
+}
+
+/// Where one color space can't hold the inks of a gradient along a stroke, the slices between two spot stops
+/// are in the spot ink, and the others have the colors shown.
+#[test]
+fn slices_beside_an_rgb_stop_leave_the_spot_ink_out_of_their_own_piece() {
+    let gold = |offset: f32, tint: f32| spot_stop(offset, "Gold Ink", GOLD, tint);
+    let stops = vec![gold(0.0, 1.0), gold(0.5, 0.5), GradientStop::new(1.0, Color::rgb(0.2, 0.7, 0.4))];
+    let d = stroked_doc(stops, vectorcraft_doc::StrokeGradientMode::Along);
+    let out = export(&d, &opts(&d), None, None).unwrap();
+    let ps = text(&out);
+    let page = checked_page(&ps);
+    assert!(page.contains("/C0 [1] /C1 [0.75]") && page.contains("/C0 [0.75] /C1 [0.5]"), "{page}");
+    assert!(page.contains("/ColorSpace VCsp0 ") && page.contains("/ColorSpace /DeviceRGB "), "{page}");
+    assert!(!ps.contains("/DeviceN ["), "{ps}");
 }
 
 /// The process inks of an RGB stop count toward the 32 colorants of a DeviceN space, and many RGB
@@ -4933,6 +5035,85 @@ fn colr_glyphs_are_vector_art() {
     assert!(!ps.contains("/Width"), "no image: {ps}");
     assert!(ps.contains("1 0 0 rg"), "the red layer: {ps}");
     assert!(ps.contains("0 0 1 rg"), "the foreground layer in the fill: {ps}");
+}
+
+/// The symbols shown in type are drawn as their art where the type places them, on a layer and in the tile
+/// of a pattern.
+#[test]
+fn the_symbols_in_type_are_drawn_as_their_art() {
+    use vectorcraft_doc::{CharStyle, InlineArt, PatternDef, Symbol, TextObject, TextRun};
+    use vectorcraft_testkit::raster::{channel_diff, render_artboard};
+    let red_box = |d: &Document| {
+        let img = render_artboard(d);
+        let red = |x: u32, y: u32| channel_diff(img.pixel(x, y), [255, 0, 0, 255]) < 24;
+        let found: Vec<(u32, u32)> = (0..200).flat_map(|x| (0..200).map(move |y| (x, y))).filter(|&(x, y)| red(x, y)).collect();
+        let columns = found.iter().map(|p| p.0);
+        let rows = found.iter().map(|p| p.1);
+        Some((columns.clone().min()?, columns.max()?, rows.clone().min()?, rows.max()?))
+    };
+    for in_tile in [false, true] {
+        let mut d = doc_with(|d| {
+            let mark = path(d, shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)), Paint::solid(Color::rgb(1.0, 0.0, 0.0)), Paint::None, 0.0);
+            d.symbols.push(Symbol { dynamic: false, name: "Mark".into(), art: Arc::new(mark) });
+            let mut t = TextObject::point(Point::new(20.0, 100.0), "", CharStyle::default());
+            t.runs = vec![TextRun::inline(InlineArt::new("Mark"), CharStyle::default())];
+            let text = Node::new(d.alloc_id(), NodeKind::Text(Box::new(t)));
+            if !in_tile {
+                return vec![text];
+            }
+            let page = Rect::new(0.0, 0.0, 200.0, 200.0);
+            d.patterns.push(PatternDef { tile: page, ..PatternDef::new("Tile", vec![Arc::new(text)]) });
+            vec![path(d, shapes::rectangle(page), vectorcraft_doc::pattern::pattern_paint("Tile"), Paint::None, 0.0)]
+        });
+        d.resolve_inline_art();
+        let drawn = red_box(&d);
+        assert!(drawn.is_some(), "in a tile: {in_tile}");
+        let out = export(&d, &opts(&d), None, None).unwrap();
+        checked_page(&text(&out));
+        assert_eq!(red_box(&import(&out.bytes).unwrap().document), drawn, "in a tile: {in_tile}");
+    }
+}
+
+/// Type whose symbols hold type with symbols of its own, nested deeper than they are drawn, keeps its
+/// characters in EPS and in an older `.ai` file, without the symbols and with a warning. One level less is
+/// written whole.
+#[test]
+fn symbols_in_type_nested_too_deep_are_left_out_with_a_warning() {
+    use vectorcraft_doc::{CharStyle, InlineArt, MAX_INLINE_DEPTH, Symbol, TextObject, TextRun};
+    use vectorcraft_testkit::raster::{channel_diff, render_artboard};
+    let [red, blue] = [Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)].map(Paint::solid);
+    // An H in `fill` before the graphic of `symbol`.
+    let typed = |d: &mut Document, fill: &Paint, symbol: &str| {
+        let style = CharStyle { size: 40.0, fill: fill.clone(), ..CharStyle::default() };
+        let mut t = TextObject::point(Point::new(20.0, 100.0), "H", style.clone());
+        t.runs.push(TextRun::inline(InlineArt::new(symbol), style));
+        Node::new(d.alloc_id(), NodeKind::Text(Box::new(t)))
+    };
+    let shows = |d: &Document, color: [u8; 4]| {
+        let img = render_artboard(d);
+        (0..200).any(|x| (0..200).any(|y| channel_diff(img.pixel(x, y), color) < 24))
+    };
+    for (levels, left_out) in [(MAX_INLINE_DEPTH - 1, false), (MAX_INLINE_DEPTH, true)] {
+        let mut d = doc_with(|d| {
+            let mark = path(d, shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)), blue.clone(), Paint::None, 0.0);
+            d.symbols.push(Symbol { dynamic: false, name: "Level 0".into(), art: Arc::new(mark) });
+            for level in 1..=levels {
+                let art = typed(d, &blue, &format!("Level {}", level - 1));
+                d.symbols.push(Symbol { dynamic: false, name: format!("Level {level}"), art: Arc::new(art) });
+            }
+            vec![typed(d, &red, &format!("Level {levels}"))]
+        });
+        d.resolve_inline_art();
+        let eps = export(&d, &opts(&d), None, None).unwrap();
+        let ai = export_legacy_ai(&d, &LegacyAiOptions::default()).unwrap();
+        for (what, bytes, warnings) in [("EPS", eps.bytes, eps.warnings), ("an older .ai", ai.bytes, ai.warnings)] {
+            let warned = warnings.iter().any(|w| w == crate::scene::TYPE_GRAPHICS);
+            assert_eq!(warned, left_out, "{what}, {levels} levels: {warnings:?}");
+            let read = import(&bytes).unwrap().document;
+            assert!(shows(&read, [255, 0, 0, 255]), "{what}, {levels} levels: the characters");
+            assert_eq!(shows(&read, [0, 0, 255, 255]), !left_out, "{what}, {levels} levels: the symbols");
+        }
+    }
 }
 
 /// The layers of a COLR glyph and the grouped tiles of a character's pattern, both drawn in text

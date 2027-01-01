@@ -26,7 +26,8 @@ use crate::{DocState, Session};
 /// those.
 pub const PICKED_ART: &str = "pickedArt";
 /// The commands that paint or fade the gradient mesh points their `meshPoints` param lists, and note them for a replay.
-pub const PAINTS_MESH_POINTS: [&str; 4] = ["paint.setFill", "paint.lastColor", "paint.sampleColor", "transparency.set"];
+pub const PAINTS_MESH_POINTS: [&str; 6] =
+    ["library.use", "paint.lastColor", "paint.sampleColor", "paint.setFill", "swatch.library.add", "transparency.set"];
 
 /// The params that hold one object id, and those that hold a list of them.
 const ID_KEYS: [&str; 2] = ["id", "member"];
@@ -103,7 +104,7 @@ impl NewArt {
 
 /// An open document as the art of a step names it: its [`DocState::uid`] and how many Reverts
 /// replaced it ([`DocState::reverts`]), after which an id can be another object's.
-type DocumentKey = (u64, u64);
+pub(crate) type DocumentKey = (u64, u64);
 /// The next object id of an open document.
 pub(crate) type NextId = (DocumentKey, u64);
 
@@ -278,6 +279,7 @@ impl Session {
     pub(crate) fn end_action_batch(&mut self, mut art: ActionArt, paced: bool) {
         self.action_art = paced.then(|| {
             art.history_restores = self.docs.iter().map(|st| (document_of(st), st.history_restores)).collect();
+            art.played = true;
             art
         });
     }
@@ -658,6 +660,8 @@ pub struct ActionArt {
     history_restores: HashMap<DocumentKey, u64>,
     /// The marks of the steps that ran in the batch that plays now.
     in_batch: HashSet<String>,
+    /// A batch of the action has played.
+    played: bool,
 }
 
 /// The marks and references of the step about to run ([`ActionArt::prepare`]).
@@ -684,27 +688,38 @@ impl StepArt {
 }
 
 impl ActionArt {
-    /// Clones the step params and resolves art references for this run. Returns `None` if preparation fails.
+    /// Whether a batch of the action has played, so that the next one continues it.
+    pub(crate) fn has_played(&self) -> bool {
+        self.played
+    }
+
+    /// Clones the params of a step of the next batch and resolves its art references as that batch would.
+    /// Returns `None` if preparation fails.
     pub fn step_params(&self, s: &Session, command: &str, params: &Value) -> Option<Value> {
         let mut params = params.clone();
-        self.prepare(s, command, &mut params).ok()?;
+        if self.restored(&s.docs).is_empty() {
+            self.prepare(s, command, &mut params).ok()?;
+        } else {
+            let mut art = self.clone();
+            art.begin_batch(&s.docs);
+            art.prepare(s, command, &mut params).ok()?;
+        }
         Some(params)
+    }
+
+    /// The documents whose history changed since the preceding batch.
+    fn restored(&self, docs: &[DocState]) -> HashSet<DocumentKey> {
+        let changed = |st: &DocState| self.history_restores.get(&document_of(st)).is_some_and(|before| *before != st.history_restores);
+        docs.iter().filter(|st| changed(st)).map(document_of).collect()
     }
 
     /// Drops art from documents whose history changed between batches.
     fn begin_batch(&mut self, docs: &[DocState]) {
         self.in_batch.clear();
-        if self.history_restores.is_empty() {
-            return;
+        let restored = self.restored(docs);
+        if !restored.is_empty() {
+            self.made.retain(|_, made| !restored.contains(&made.doc));
         }
-        let restored: HashSet<_> = docs
-            .iter()
-            .filter_map(|st| {
-                let doc = document_of(st);
-                (self.history_restores.get(&doc)? != &st.history_restores).then_some(doc)
-            })
-            .collect();
-        self.made.retain(|_, made| !restored.contains(&made.doc));
     }
 
     /// Takes the marks and references out of the `params` of a step of `command` about to run in `s` and

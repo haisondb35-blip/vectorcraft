@@ -105,7 +105,7 @@ fn symbol_thumbs(ctx: &egui::Context) -> Thumbnails<SymbolThumb> {
 }
 
 thread_local! {
-    /// The symbol's art for each [`Thumbs`] key painted, for [`forget_dropped_symbols`].
+    /// The art for each painted [`Thumbs`] key, tracked until the art is gone even if its picture leaves the store.
     static PAINTED_ART: RefCell<HashMap<u64, Weak<Node>>> = RefCell::new(HashMap::new());
 }
 
@@ -129,20 +129,24 @@ fn note_art(doc: &Document, name: &str, thumb: &SymbolThumb) {
     });
 }
 
-/// Drops thumbnails whose art is gone and keeps notes only for symbols with pictures in the store.
+/// Drops notes and thumbnails whose art is gone. A kept drawing can hold a picture after the store evicted it, so
+/// removing a note also drops every drawing noted for the context ([`crate::graphics::forget_drawings`]), those without
+/// symbols included: each view that painted document pictures runs once more when it next shows.
 pub fn forget_dropped_symbols(ctx: &egui::Context) {
+    let mut dropped = HashSet::new();
     PAINTED_ART.with_borrow_mut(|painted| {
-        let mut kept = HashSet::new();
-        symbol_thumbs(ctx).retain(ctx, |thumb| {
-            let key = thumb.symbol();
-            if painted.get(&key).is_some_and(|art| art.strong_count() == 0) {
-                return false;
+        painted.retain(|&key, art| {
+            let alive = art.strong_count() > 0;
+            if !alive {
+                dropped.insert(key);
             }
-            kept.insert(key);
-            true
+            alive
         });
-        painted.retain(|key, _| kept.contains(key));
     });
+    if !dropped.is_empty() {
+        symbol_thumbs(ctx).retain(ctx, |thumb| !dropped.contains(&thumb.symbol()));
+        crate::graphics::forget_drawings(ctx);
+    }
 }
 
 /// Paints the picture `key` of symbol `name` of `doc`, whose keys are `keys`, into `rect`, on white paper.
@@ -289,6 +293,11 @@ pub mod counters {
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use super::Document;
+
+    /// Evicts the stored pictures while leaving kept drawings alone.
+    pub fn evict_pictures(ctx: &egui::Context) {
+        super::symbol_thumbs(ctx).cache().retain(ctx, |_| false);
+    }
 
     /// `render_art` of this module.
     pub fn render_art(

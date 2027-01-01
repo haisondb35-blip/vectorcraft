@@ -1,6 +1,6 @@
 //! Tests for Pathfinder, Object → Path and Type commands.
 
-use craft_geom::{FillRule, PathData, Point, Rect, SubPath};
+use craft_geom::{Anchor, FillRule, PathData, Point, Rect, SubPath};
 use serde_json::{Value, json};
 use vectorcraft_color::{Color, Paint};
 use vectorcraft_doc::{Appearance, NodeKind};
@@ -298,6 +298,51 @@ fn trim_and_merge() {
     let r = ids(&s.execute("object.pathfinder.merge", &json!({})).unwrap());
     let g = node(&s, r[0]);
     assert_eq!(g.children().unwrap().len(), 1);
+}
+
+/// A rectangle cuts a circle exactly on its straight side, wherever the side crosses the curves: both ends of the cut
+/// have the side's own coordinate, the cut between them is straight, and the pieces of Divide share its ends.
+#[test]
+fn a_rectangle_cuts_a_circle_exactly_on_its_edge() {
+    for command in ["divide", "trim", "minusFront"] {
+        for (at, size) in [(403.7196, 41.3), (217.137, 180.7), (96.018, 12.9)] {
+            for share in [0.23, 0.4999, 0.71] {
+                let mut s = session();
+                let r = s.execute("shape.ellipse", &json!({"x": at, "y": 77.77, "width": size, "height": size})).unwrap();
+                let circle = r["id"].as_u64().unwrap();
+                let cutter = rect(&mut s, at + share * size, 50.0, 300.0, 300.0);
+                let edge = path_of(&s, cutter).0.subpaths[0].anchors.iter().map(|a| a.p.x).fold(f64::INFINITY, f64::min);
+                s.execute("select.set", &json!({"ids": [circle, cutter.0]})).unwrap();
+                let out = ids(&s.execute(&format!("object.pathfinder.{command}"), &json!({})).unwrap());
+                let mut pieces = Vec::new();
+                for id in &out {
+                    leaves_of(&node(&s, *id), &mut pieces);
+                }
+                let case = format!("{command}, {size} wide, cut at {share}");
+                let left: Vec<_> = pieces.iter().filter(|n| n.geometric_bounds().unwrap().x0 < edge - 1.0).collect();
+                let [left] = left.as_slice() else { panic!("{case}: {} pieces left of the edge", left.len()) };
+                let near_edge = |n: &vectorcraft_doc::Node| -> Vec<Anchor> {
+                    let anchors = n.path_data().unwrap().subpaths.iter().flat_map(|sp| sp.anchors.clone());
+                    anchors.filter(|a| (a.p.x - edge).abs() < 0.01).collect()
+                };
+                let ends = near_edge(left);
+                assert_eq!(ends.iter().map(|a| a.p.x).collect::<Vec<_>>(), [edge, edge], "{case}");
+                let (first, second) = left
+                    .path_data()
+                    .unwrap()
+                    .subpaths
+                    .iter()
+                    .flat_map(|sp| sp.anchors.iter().zip(sp.anchors.iter().cycle().skip(1)))
+                    .find(|(a, b)| a.p.x == edge && b.p.x == edge)
+                    .unwrap_or_else(|| panic!("{case}: no cut segment on the edge"));
+                assert!(first.h_out == first.p && second.h_in == second.p, "{case}: the cut is straight, {ends:?}");
+                if command == "divide" {
+                    let shares = |n: &&vectorcraft_doc::Node| ends.iter().all(|end| near_edge(n).iter().any(|a| a.p == end.p));
+                    assert_eq!(pieces.iter().filter(shares).count(), 3, "{case}: the pieces beside the cut have its ends too");
+                }
+            }
+        }
+    }
 }
 
 /// Shapes whose edges touch but for a gap within the Precision become one path in Unite, Exclude and Merge, in
@@ -3795,7 +3840,7 @@ fn a_precision_set_after_a_scale_past_its_range_is_kept() {
 }
 
 /// Soft Mix's Mixing Rate is compared by value: 50 over a stored 50.0 records no undo step, and 51
-/// is an edit.
+/// is an edit. The same goes for a rate stored as text and for a switch stored as a number.
 #[test]
 fn a_soft_mix_rate_set_to_its_value_records_no_step() {
     let mut s = session();
@@ -3809,6 +3854,13 @@ fn a_soft_mix_rate_set_to_its_value_records_no_step() {
     assert_eq!((first_effect_params(&s)["mixingRate"].clone(), steps(&s)), (json!(50.0), before), "50 over 50.0: no step");
     assert_ne!(s.execute("effect.setParams", &json!({"index": 0, "params": {"mixingRate": 51}})).unwrap(), json!({"ids": []}));
     assert_eq!((first_effect_params(&s)["mixingRate"].clone(), steps(&s)), (json!(51), before + 1), "51 is an edit");
+    // A file can store the rate as text and a switch as a number: they are the values that are drawn too.
+    let stored = json!({"mixingRate": "50 %", "removeRedundantPoints": 1, "afterPaint": 0});
+    let of = s.doc().unwrap().selection.objects[0];
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).node_mut(of).unwrap().appearance.effects[0].params = stored.clone();
+    let same = json!({"index": 0, "params": {"mixingRate": 50, "removeRedundantPoints": true, "afterPaint": false}});
+    assert_eq!(s.execute("effect.setParams", &same).unwrap(), json!({"ids": []}));
+    assert_eq!((first_effect_params(&s), steps(&s)), (stored, before + 1), "the stored values stay");
 }
 
 /// A single group containing multiple overlapping paths is accepted by Crop.
