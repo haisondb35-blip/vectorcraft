@@ -471,6 +471,7 @@ impl VectorcraftApp {
 
     /// Whether earlier requests left work that a later pass finishes: input to inject, a file drop, a capture, a
     /// dialog's OK or a tool's edit.
+    #[cfg(not(target_arch = "wasm32"))]
     fn automation_work_waits(&self, host: &WindowHost) -> bool {
         self.automation_work_waits_with(host, false)
     }
