@@ -162,8 +162,10 @@ pub(crate) fn run(app: &mut VectorcraftApp, id: &str, p: &Value) -> Result<Value
         return Err(EngineError::PluginBusy.to_string());
     }
     crate::unsaved::refuse_while_picking(app)?;
-    // A dialog acts on the current document.
-    if app.closing.is_some() || app.closed_docs.asking.is_some() || app.modal_pending() {
+    // A dialog acts on the current document. The notice about an update does not, so automation passes it while no edit is
+    // in progress.
+    let passes = app.automation_is_acting() && crate::opening::may_switch_for_automation(app);
+    if app.closing.is_some() || app.closed_docs.asking.is_some() || (app.modal_pending() && !passes) {
         return Err(tl!("Answer the open question first.").into());
     }
     reopen(app, uid)
@@ -212,16 +214,18 @@ fn find(app: &VectorcraftApp, uid: u64) -> Option<&ClosedDocument> {
     app.session.closed_documents().iter().find(|c| c.uid() == uid)
 }
 
-/// Brings the tab that has the file `path` open to the front, when there is one. The closed
-/// document stays on the list while what is kept of it is not what the file holds: it has unsaved
+/// Brings the tab that has the file `path` open to the front, when there is one, after a running save to that file. The
+/// closed document stays on the list while what is kept of it is not what the file holds: it has unsaved
 /// changes, or the file has changed. On the web `path` is only a name, which two files can share.
 fn show_open(app: &mut VectorcraftApp, uid: u64, path: &str) -> Result<Option<Value>, String> {
+    io::wait_for_save_of(app, path)?;
     let canonical = std::fs::canonicalize(path).ok();
     let Some(index) = io::document_index_for_path(app, path, canonical.as_deref(), &Value::Null) else { return Ok(None) };
     let Some(r) = app.session.activated_reply(index) else { return Ok(None) };
     let differs = |c: &&ClosedDocument| c.is_dirty() || io::is_web(app) || app.saves.changed_on_disk(uid, std::path::Path::new(path));
     let stays = find(app, uid).filter(|c| c.is_kept()).filter(differs).map(|c| c.title().to_owned());
     app.run("document.activate", json!({ "index": index }))?;
+    crate::opening::drop_waiting(app, path, canonical.as_deref());
     app.sync_views();
     app.ui.home = None;
     if let Some(name) = stays {
@@ -320,7 +324,7 @@ pub(crate) fn forget_canceled(app: &mut VectorcraftApp, _ctx: &egui::Context) {
         return;
     }
     // Another question may be one about a file being read. The import options that are open say which file they are for.
-    let asks = app.asking_dialog_open() || !app.import_opens.is_empty();
+    let asks = app.dialog_stops_automation() || !app.import_opens.is_empty();
     if asks && !crate::dialogs::import_opens::one_asks(app) {
         return;
     }

@@ -1,10 +1,10 @@
 use super::encoding::{
     Ink, ParaSettings, SpotColor, alignment, average, bind_repeat, direct_fill, direct_stroke, draws_nothing, finite, font_of, holds_as_text,
-    in_japanese, invertible, language_id, latin_string, lost_attributes, near_color, para_settings, plain_line, rotated, segment_point, shown_text,
-    tabs_past_story_limit, unit, writable,
+    in_japanese, invertible, language_id, latin_string, lost_attributes, near_color, own_story, para_settings, plain_line, rotated, segment_point,
+    shown_text, tabs_past_story_limit, unit,
 };
 use super::{
-    Affine, AppearanceItem, Arc, BezPath, BlendMode, CharStyle, Cms, Color, ColorMode, DYNAMIC_TEXT, Document, ELLIPTICAL, FREEFORM, FillLayer,
+    Affine, AppearanceItem, Arc, BezPath, BlendMode, CharStyle, Cms, Color, ColorMode, Cow, DYNAMIC_TEXT, Document, ELLIPTICAL, FREEFORM, FillLayer,
     FillRule, Gradient, GradientKind, GradientPaint, HEX_LINE, HIDDEN, HIDDEN_LAYER, HIDDEN_SHOWN, HiddenObjects, IMAGE_ALPHA, ImageBlob, JAPANESE,
     LARGE_IMAGE, LAYER_NAME, LIVE, LegacyAiOptions, MAX_IMAGE_PIXELS, MAX_NEST, NAMES, Node, NodeKind, PATTERNS, Paint, ParaStyle, PathData,
     ROTATED_TYPE, Rect, STORY_TABS, STROKES, SUBLAYERS, Shape, StrokeLayer, SubPath, TITLE_AND_COLOR_NAMES, TRANSPARENCY, TYPE, TYPE_ATTRIBUTES,
@@ -121,6 +121,18 @@ fn type_path_inline(t: &TextObject) -> Option<(Option<&FillLayer>, Option<&Strok
 /// Whether a stroke has a finite, positive width that can draw ink.
 fn valid_stroke_width(s: &StrokeLayer) -> bool {
     s.width > 0.0 && s.width.is_finite()
+}
+
+/// How many objects and path points `pieces` hold together.
+fn objects_and_points(pieces: &[Node]) -> usize {
+    let mut held = 0usize;
+    for piece in pieces {
+        piece.walk(&mut |n| {
+            let points: usize = n.path_data().map_or(0, |path| path.subpaths.iter().map(|sub| sub.anchors.len()).sum());
+            held = held.saturating_add(points.saturating_add(1));
+        });
+    }
+    held
 }
 
 /// `st` along a path drawn `k` times larger: its width and dashes with it.
@@ -260,6 +272,8 @@ pub(super) struct Writer<'a> {
     mixed_ink_ramps: ai_ops::MixedInkRamps,
     /// The brushes that strokes draw with, those of placed files included, once one asks for them.
     brushes: vectorcraft_brush::BrushLookup,
+    /// Applies the live effects in the art of those brushes.
+    brush_effects: vectorcraft_effects::BrushArtBaker,
     /// How many more objects and path points of brush art the file may hold.
     pub(super) brush_room: usize,
     /// Objects left to look at for the raster effects warning.
@@ -315,6 +329,7 @@ impl<'a> Writer<'a> {
             tile_work: TileWork::default(),
             mixed_ink_ramps: ai_ops::MixedInkRamps::default(),
             brushes: vectorcraft_brush::BrushLookup::default(),
+            brush_effects: Default::default(),
             brush_room: vectorcraft_doc::pattern::MAX_TILE_WORK,
             look_left: vectorcraft_effects::MAX_LOOKED_AT,
             brush_overprints: false,
@@ -780,7 +795,7 @@ impl<'a> Writer<'a> {
     fn graph_records(&mut self, n: &Node) -> Option<crate::ai_graph::Records> {
         // These files don't say that the document is in CMYK.
         let mut records = crate::ai_graph::records(n, self.to_art, false, &mut self.designs, None)?;
-        if !records.labels_as_text(n, &|_, t| !self.outline_text && writable(self.doc, t)) {
+        if !records.labels_as_text(n, &|_, t| !self.outline_text && own_story(self.doc, t).1) {
             self.designs.give_back(&records);
             return None;
         }
@@ -1003,7 +1018,7 @@ impl<'a> Writer<'a> {
     /// Stroke `s` of `path` as a group of the art its brush draws. False, with nothing written, when
     /// its library has no such brush, inside too many symbols and live objects for all of the art, and when
     /// the art has more than the file has room for ([`Self::brush_room`]). The symbols and live objects in it
-    /// count as the art they are written as.
+    /// count as the art they are written as, and so do the live effects.
     fn brush_art(&mut self, path: &PathData, s: &StrokeLayer) -> bool {
         if self.brush_room == 0 || s.brush.is_none() || self.nest >= MAX_NEST {
             return false;
@@ -1011,26 +1026,30 @@ impl<'a> Writer<'a> {
         let Some((brush, s)) = self.brushes.resolved_stroke(self.doc, s) else { return false };
         // The budget includes one extra unit so the writer detects when the art exceeds the limit.
         let mut left = self.brush_room.saturating_add(1);
-        let mut pieces = vectorcraft_brush::stroke_pieces_within(self.doc, &brush, &path.to_bezpath(), &s, &mut left);
+        let pieces = vectorcraft_brush::stroke_pieces_within(self.doc, &brush, &path.to_bezpath(), &s, &mut left);
         // Brushes with their own art count pieces as they generate them.
         if !brush.has_art() {
-            for piece in &pieces {
-                piece.walk(&mut |n| {
-                    let points: usize = n.path_data().map_or(0, |path| path.subpaths.iter().map(|sub| sub.anchors.len()).sum());
-                    left = left.saturating_sub(points.saturating_add(1));
-                });
-            }
+            left = left.saturating_sub(objects_and_points(&pieces));
         }
         if left == 0 {
             return false;
         }
+        // Art that there is no room for takes nothing off what the effects in other strokes' art may make.
+        let measured = self.brush_effects.measure(self.doc, pieces.clone());
+        left = left.saturating_sub(objects_and_points(&measured).saturating_sub(objects_and_points(&pieces)));
+        if left == 0 {
+            return false;
+        }
+        let measured: Vec<Arc<Node>> = measured.into_iter().map(Arc::new).collect();
+        let Some(room) = self.room_after_expanding(&measured, left - 1) else { return false };
+        drop(measured);
+        self.brush_room = room;
+        let mut pieces = self.brush_effects.bake(self.doc, pieces);
         let overprints = s.overprint && s.blend == BlendMode::Normal;
         if overprints {
             pieces.iter_mut().for_each(vectorcraft_brush::mark_brush_overprints);
         }
         let pieces: Vec<Arc<Node>> = pieces.into_iter().map(Arc::new).collect();
-        let Some(room) = self.room_after_expanding(&pieces, left - 1) else { return false };
-        self.brush_room = room;
         let outer = std::mem::replace(&mut self.brush_overprints, overprints);
         self.nest += 1;
         self.group(&pieces, false, self.locked);
@@ -1204,13 +1223,15 @@ impl<'a> Writer<'a> {
         }
         .drawn_under(placed);
         let doc = self.doc;
-        let brushes = &self.brushes;
+        let (brushes, effects) = (&self.brushes, &self.brush_effects);
         let mut brush_art = |path: Option<&BezPath>, st: &StrokeLayer, left: &mut usize| {
             let ((brush, st), path) = (brushes.resolved_stroke(doc, st)?, path?);
-            Some(vectorcraft_brush::stroke_pieces_within(doc, &brush, path, &st, left))
+            let pieces = vectorcraft_brush::stroke_pieces_within(doc, &brush, path, &st, left);
+            // Pieces that already hold too much are measured as they are.
+            Some(if *left == 0 { pieces } else { effects.measure(doc, pieces) })
         };
         work.reserve_typed(doc, def, count, writer, &mut brush_art, &mut |n, t| {
-            if writable(doc, t) { n.type_path_shape().map(TypePieces::from) } else { type_as_outlines(n, t, writer.type_strokes) }
+            if own_story(doc, t).1 { n.type_path_shape().map(TypePieces::from) } else { type_as_outlines(n, t, writer.type_strokes) }
         })
     }
 
@@ -1602,7 +1623,8 @@ impl<'a> Writer<'a> {
 
     /// Type: a text object when the format can hold it as text, else its outlines (type with
     /// rotated characters among them, which keeps their rotation). The node supplies the type
-    /// path and excludes its paint when the text is attached to perspective.
+    /// path and excludes its paint when the text is attached to perspective. A frame of threaded type is
+    /// written in a text object as a story of its own ([`own_story`]). Its outlines are those of the frame.
     fn text(&mut self, n: &Node, t: &TextObject) {
         // Type too small for that in its own space is written in a tile whose placement enlarges it to
         // a scale that the four decimals of a text object's matrix hold.
@@ -1615,7 +1637,8 @@ impl<'a> Writer<'a> {
         if t.dynamic_text && !matches!(t.kind, TextKind::Point) {
             self.warn(DYNAMIC_TEXT);
         }
-        let as_text = !self.outline_text && writable(self.doc, t);
+        let (own, as_text) = if self.outline_text { (Cow::Borrowed(t), false) } else { own_story(self.doc, t) };
+        let own: &TextObject = &own;
         // The type path's own fills and strokes, behind the characters: painted on the text
         // object's frame or path when it holds them there, else as a path object of their own.
         let frame = n.type_path_shape();
@@ -1633,11 +1656,11 @@ impl<'a> Writer<'a> {
         }
         if !self.outline_text {
             if as_text {
-                let carried = carried_styles(t);
-                self.written_type.note_live(vectorcraft_text::FontDb::global(), t, &|st| carries(&carried, st));
-                return self.text_object(t, frame.is_some());
+                let carried = carried_styles(own);
+                self.written_type.note_live(vectorcraft_text::FontDb::global(), own, &|st| carries(&carried, st));
+                return self.text_object(own, frame.is_some());
             }
-            if !holds_as_text(t) {
+            if !holds_as_text(own) {
                 self.warn(TYPE);
             }
             if rotated(t) {
@@ -2023,7 +2046,7 @@ impl<'a> Writer<'a> {
         let resolved = self.doc.inline_resolved(t);
         let t = &*resolved;
         let db = vectorcraft_text::FontDb::global();
-        let layout = vectorcraft_text::layout(db, t);
+        let layout = vectorcraft_text::laid_out(t);
         let carried = carried_styles(t);
         self.written_type.note_outlined(db, t, &layout, &|_| true, &|st| carries(&carried, st));
         let bars = vectorcraft_text::decorations(&layout, db, t);
@@ -2069,7 +2092,8 @@ impl<'a> Writer<'a> {
 
     /// The art of the symbols that type `n` shows as inline graphics, where the type places it
     /// ([`vectorcraft_effects::inline_graphics_art`]). When a limit leaves some of it out, none of the
-    /// graphics of `n` are written, with a warning.
+    /// graphics of `n` are written, with a warning. The fills and strokes of the groups in them, such as
+    /// the steps of a blend, are written as paths ([`vectorcraft_effects::expand_painted`]).
     fn inline_graphics(&mut self, n: &Node) {
         if vectorcraft_effects::inline_symbols(n).next().is_none() {
             return;
@@ -2079,8 +2103,12 @@ impl<'a> Writer<'a> {
             return;
         };
         let locked = self.locked;
-        for mut art in graphics {
+        for graphic in graphics {
             self.warn(LIVE);
+            let (mut art, painted) = vectorcraft_effects::expand_painted(self.doc, || graphic);
+            if !painted {
+                self.warn(vectorcraft_effects::GROUP_PAINT_LEFT_OUT);
+            }
             if self.brush_overprints {
                 vectorcraft_brush::mark_brush_overprints(&mut art);
             }

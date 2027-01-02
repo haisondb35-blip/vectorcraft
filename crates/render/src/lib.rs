@@ -9,6 +9,7 @@
 
 pub mod addons;
 mod brush_fx;
+pub mod carry;
 mod changed;
 mod contour;
 #[doc(hidden)]
@@ -247,6 +248,8 @@ pub struct Renderer {
     letters_grids: FrameCache<frame::ArtInTypeGrid, (std::sync::Weak<Node>, (Affine, AntiAlias))>,
     /// Worker threads for the multithreaded rasterizer (0 = single-threaded).
     pub threads: u16,
+    /// Whether small frames are rasterized on the calling thread ([`Self::for_pictures`]).
+    for_pictures: bool,
     geom: PtrMap<usize, GeomEntry>,
     /// Objects with effects as Outline view draws and measures them, without those effects, by the
     /// address of the object (see [`Self::plain_in`]): the object, its copy and the frame stamp
@@ -737,6 +740,7 @@ impl Default for Renderer {
 #[cfg(test)]
 use tests::fontchange as tests_fontchange;
 
+mod black_on_screen;
 mod blobs;
 mod bounds;
 mod clock;
@@ -754,6 +758,7 @@ mod thin;
 mod threads;
 mod view_items;
 
+pub use black_on_screen::{rich_black_on_screen, save_rich_black_on_screen, set_rich_black_on_screen_by, take_back_rich_black_on_screen};
 pub use bounds::with_path_brush_hits;
 pub use bounds::{
     bounds_within_limit, brush_art_bounds_with, brush_art_meets_with, drawn_bounds, drawn_bounds_with, drawn_bounds_with_brush_art,
@@ -774,6 +779,7 @@ pub use geometry::{may_overlap, region_pixels};
 pub use made_art::{PICTURE_ART, made_art_left_out};
 pub use node_checks::draws_placed_documents;
 pub use node_checks::draws_plugin_effects;
+pub use node_checks::draws_type;
 #[cfg(test)]
 use node_checks::painted_items;
 use node_checks::{holds_placed_document, holds_plugin_effect, holds_type};

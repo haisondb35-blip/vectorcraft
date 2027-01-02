@@ -70,6 +70,7 @@ mod bounds;
 mod brush_reach;
 mod entries;
 mod overlays;
+mod painted;
 mod pixels;
 mod placement;
 mod predicates;
@@ -92,8 +93,8 @@ pub(crate) use bounds::{
     effect_cull_bounds, export_clip_bounds, export_cull_bounds, export_measures_paint, instance_painted_brush, made_live_brush_art,
     made_live_brush_art_with, made_live_brush_art_within, made_live_brush_art_without, measuring_left_out, painted_brush_tip, painted_cull_bounds,
     painted_reach, painted_reach_without, paints_in_without, paints_near_each_object, path_cull_bounds, path_outline_with_images,
-    placed_type_outline_on_pixels, plain_cull_bounds, rasterize_stage, reach_on_sides, sharing_live_brushes, symbol_art_is, three_d_art_bounds,
-    white_box_without, with_reach_around,
+    placed_type_outline_on_pixels, plain_cull_bounds, rasterize_stage, reach_on_sides, sharing_live_brushes, shown_symbol_art_holds, symbol_art_is,
+    three_d_art_bounds, white_box_without, with_reach_around,
 };
 #[cfg(test)]
 pub(crate) use bounds::{effect_cull_bounds_with_budget, visual_bounds};
@@ -115,9 +116,9 @@ pub(crate) use predicates::{
     without_own_effects,
 };
 pub(crate) use raster::{
-    BandPixels, PIXEL_BUDGET, PixelEntry, SharedCharges, TileId, add_rasterize_band_fallbacks, band_work_fallbacks, draws_from_whole_color,
-    draws_in_bands, effects_in_source_colors, linear_key, note_band_fallback_image, note_band_work_fallback, restore_band_work_fallbacks,
-    restore_rasterize_band_fallbacks,
+    BandFallbackImages, BandPixels, PIXEL_BUDGET, PixelEntry, SharedCharges, TileId, add_rasterize_band_fallbacks, band_fallback_images,
+    band_work_fallbacks, draws_from_whole_color, draws_in_bands, effects_in_source_colors, linear_key, note_band_fallback_image,
+    note_band_work_fallback, restore_band_work_fallbacks, restore_rasterize_band_fallbacks, set_band_fallback_images,
 };
 #[cfg(test)]
 use raster::{DRAG_PIXEL_BUDGET, drag_scale, filter_region, filter_region_within, pan_margin};

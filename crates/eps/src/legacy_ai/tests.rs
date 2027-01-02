@@ -4033,19 +4033,68 @@ fn japanese_type_settings_are_warned_as_left_out() {
     {
         assert!(!warned(&typed_in("Missingmincho", "日本", |t| t.set_paragraph_styles(vec![para]))));
     }
-    // A threaded frame is a text object of its own: a repeat mark that starts one has no character
-    // before it to be drawn as.
-    let threaded = |text: &str, continues: bool, on: bool| {
-        warned(&typed_in("Missingmincho", text, |t| {
-            t.first_para_lead = Some('日');
+}
+
+/// A frame of threaded type is a text object of its own in the file, which shows what the frame shows: the
+/// paragraph that goes on from the frame before has no first-line indent, and a repeat mark that starts the frame
+/// and is drawn as the character before it is written as that character.
+#[test]
+fn a_frame_of_a_thread_is_written_with_what_it_shows() {
+    use vectorcraft_doc::{TextKind, TextObject};
+    use vectorcraft_text::test_fonts::{REPEAT_MARK_FAMILY, repeat_mark_font};
+    vectorcraft_text::FontDb::global().add_font(repeat_mark_font().unwrap());
+    let opened = |family: &str, text: &str, change: &dyn Fn(&mut TextObject)| {
+        let out = write(&typed_in(family, text, change));
+        assert!(!out.warnings.iter().any(|w| w == TYPE || w == TYPE_ATTRIBUTES), "{text}: {:?}", out.warnings);
+        texts(&crate::import(&out.bytes).unwrap().document).remove(0).1
+    };
+    let indents = |continues: bool| {
+        let t = opened("MissingSans", "The quick brown fox jumps over the lazy dog.\nSecond", &|t| {
+            t.kind = TextKind::Area { frame: shapes::rectangle(Rect::new(10.0, 10.0, 110.0, 90.0)) };
+            t.xf = Affine::IDENTITY;
+            t.set_paragraph_styles(vec![ParaStyle { first_line_indent: 30.0, left_indent: 6.0, ..ParaStyle::default() }; 2]);
+            t.first_para_continues = continues;
+        });
+        t.paragraph_styles().iter().map(|p| (p.first_line_indent, p.left_indent)).collect::<Vec<_>>()
+    };
+    assert_eq!(indents(true), [(0.0, 6.0), (30.0, 6.0)]);
+    assert_eq!(indents(false), [(30.0, 6.0); 2], "a story of its own");
+    let marked = |text: &str, continues: bool, on: bool| {
+        let t = opened(REPEAT_MARK_FAMILY, text, &|t| {
+            t.first_para_lead = Some('時');
             t.first_para_continues = continues;
             t.para.kurikaeshi_moji_shori = on;
-        }))
+        });
+        t.plain_text()
     };
-    assert!(threaded("々本", true, true));
-    assert!(!threaded("々本", true, false), "the mark is drawn as it is");
-    assert!(!threaded("々本", false, true), "a paragraph of its own");
-    assert!(!threaded("日々", true, true), "the character before the mark is in the frame");
+    assert_eq!(marked("々あ", true, true), "時あ");
+    assert_eq!(marked("々あ", true, false), "々あ", "the mark is drawn as it is");
+    assert_eq!(marked("々あ", false, true), "々あ", "a paragraph of its own");
+    assert_eq!(marked("時々", true, true), "時々", "the character before the mark is in the frame");
+}
+
+/// The outlines of a frame of threaded type are those of the frame, not of the type that a text object holds in
+/// its place: a rule that keeps 時 from the end of a line doesn't hold for a repeat mark that is drawn as 時.
+#[test]
+fn an_outlined_frame_of_a_thread_keeps_its_lines() {
+    use vectorcraft_text::test_fonts::{REPEAT_MARK_FAMILY, repeat_mark_font};
+    vectorcraft_text::FontDb::global().add_font(repeat_mark_font().unwrap());
+    let set = vectorcraft_doc::KinsokuSet { name: "Custom".into(), cannot_start: vec!['あ'], cannot_end: vec!['時'], ..Default::default() };
+    let set = Arc::new(set);
+    let outlined = |text: &str, continues: bool| {
+        let doc = typed_in(REPEAT_MARK_FAMILY, text, |t| {
+            // Four of the characters fit in a line, and five do not.
+            t.kind = TextKind::Area { frame: shapes::rectangle(Rect::new(10.0, 10.0, 40.0, 90.0)) };
+            t.xf = Affine::IDENTITY;
+            t.para.kinsoku_set = Some(set.clone());
+            t.para.kurikaeshi_moji_shori = true;
+            t.first_para_continues = continues;
+            t.first_para_lead = continues.then_some('時');
+        });
+        let o = LegacyAiOptions { outline_text: true, created: Some(0), ..LegacyAiOptions::default() };
+        String::from_utf8(write_with(&doc, o).bytes).unwrap()
+    };
+    assert_eq!(outlined("々すあああ", true), outlined("時\u{2028}すあああ", false));
 }
 
 /// A paragraph's Burasagari and Kurikaeshi Moji Shori.
@@ -5420,29 +5469,45 @@ fn dashes_a_file_cannot_list_count_toward_the_tiles_limit() {
 }
 
 /// Type in a pattern's tile counts by its text where a text object holds it, and with the outlines it
-/// is written as where a turned character keeps it from being one.
+/// is written as where a turned character keeps it from being one. A frame of threaded type that starts with
+/// a repeat mark is written with the character the mark is drawn as, and so as outlines where the Japanese
+/// encoding lacks that character (髙).
 #[test]
 fn type_written_as_outlines_counts_toward_the_tiles_limit() {
-    for (rotation, as_outlines) in [(0.0, false), (30.0, true)] {
+    use vectorcraft_doc::{CharStyle, TextObject};
+    let family = "Tiletest Mincho";
+    let font = vectorcraft_text::test_fonts::one_glyph_font(family, "TiletestMincho-Regular", "々髙橋ア").unwrap();
+    vectorcraft_text::FontDb::global().add_font(font);
+    let typed = |text: &str, style: CharStyle| TextObject::point(Point::new(1.0, 9.0), text, CharStyle { fill: red(), ..style });
+    let turned = |rotation: f64| typed("gab", CharStyle { rotation, ..Default::default() });
+    let repeated = |lead: char| {
+        let mut frame = typed("々ア", CharStyle { font_family: family.into(), ..Default::default() });
+        frame.para.kurikaeshi_moji_shori = true;
+        (frame.first_para_continues, frame.first_para_lead) = (true, Some(lead));
+        frame
+    };
+    let rows = [("level", turned(0.0), false), ("turned", turned(30.0), true), ("as 橋", repeated('橋'), false), ("as 髙", repeated('髙'), true)];
+    for (what, text, as_outlines) in rows {
         let mut doc = Document::new(200.0, 100.0);
-        let style = vectorcraft_doc::CharStyle { rotation, fill: red(), ..Default::default() };
-        let text = vectorcraft_doc::TextObject::point(Point::new(1.0, 9.0), "gab", style);
+        // The tile, the type and the bytes of its text.
+        let size = 2 + text.plain_text().len();
         let text = Node::new(doc.alloc_id(), NodeKind::Text(Box::new(text)));
         let def =
             vectorcraft_doc::PatternDef { tile: Rect::new(0.0, 0.0, 30.0, 30.0), ..vectorcraft_doc::PatternDef::new("Type", vec![Arc::new(text)]) };
         let page = Rect::new(20.0, 20.0, 80.0, 80.0);
-        // The tile, the type and its three bytes.
-        let room = def.offsets_placed(Affine::IDENTITY, page).len() * 5;
+        let room = def.offsets_placed(Affine::IDENTITY, page).len() * size;
         doc.patterns.push(def);
         let n = shape(&mut doc, shapes::rectangle(page), Paint::Pattern { pattern: "Type".into(), xf: Affine::IDENTITY }, Paint::None);
         doc.insert(doc.default_layer(), 0, n).unwrap();
-        let flat = |limit: usize| {
+        // Whether the tiles hold more than `limit`, and whether the type in them is written as outlines.
+        let written = |limit: usize| {
             let mut w = Writer::new(&doc, Affine::IDENTITY, &LegacyAiOptions::default());
             w.tile_work = vectorcraft_effects::TileWork::with_limit(limit);
             assert!(doc.layers.iter().any(|l| w.layer(l)));
-            w.warnings.iter().any(|w| w == vectorcraft_effects::TILES_TOO_DETAILED)
+            let warned = |what: &str| w.warnings.iter().any(|w| w == what);
+            (warned(vectorcraft_effects::TILES_TOO_DETAILED), warned(TYPE) || warned(ROTATED_TYPE))
         };
-        assert_eq!([flat(room), flat(100 * room)], [as_outlines, false], "turned by {rotation}");
+        assert_eq!((written(room).0, written(100 * room)), (as_outlines, (false, as_outlines)), "{what}");
     }
 }
 
@@ -6324,6 +6389,450 @@ fn hidden_art_in_a_symbol_used_as_a_pathfinder_operand_is_reported() {
     }
 }
 
+/// A group of a red square and, to its right, a hidden blue one of 13 pt, with the effect `id`. The renderer
+/// makes the dots of a Vector Halftone, as in the app.
+fn with_hidden_square(doc: &mut Document, id: &str) -> Node {
+    use vectorcraft_effects::addons::halftone;
+    halftone::set_art(vectorcraft_render::addons::halftone::art);
+    let shown = shape(doc, shapes::rectangle(Rect::new(20.0, 20.0, 60.0, 60.0)), red(), Paint::None);
+    let mut off = shape(doc, shapes::rectangle(Rect::new(110.0, 20.0, 123.0, 33.0)), Paint::solid(Color::rgb(0.0, 0.0, 1.0)), Paint::None);
+    off.visible = false;
+    let mut group = Node::group(doc.alloc_id(), vec![Arc::new(shown), Arc::new(off)]);
+    let params = if id == halftone::HALFTONE { serde_json::json!({"frequency": 10.0}) } else { serde_json::json!({}) };
+    group.appearance.effects.push(effect(id, params));
+    group
+}
+
+/// The hidden object in a group that a 3D effect or a Vector Halftone draws as other art is written beside that
+/// art, in a layer as in the tile of a pattern. In a repeat, and in a symbol that an instance changes, it is
+/// left out with a warning.
+#[test]
+fn hidden_objects_in_a_solid_or_a_halftone_are_kept_or_reported() {
+    for id in ["threeD.extrude", vectorcraft_effects::addons::halftone::HALFTONE] {
+        for (place, kept) in [("a layer", true), ("a tile", true), ("a repeat", false), ("a changed symbol", false)] {
+            let mut doc = Document::new(200.0, 100.0);
+            let mut art = with_hidden_square(&mut doc, id);
+            if place == "a tile" {
+                art = tiled(&mut doc, "Tile", art);
+            } else if place == "a repeat" {
+                let spec = vectorcraft_doc::RepeatSpec::grid(vec![Arc::new(art)], 5.0, 5.0);
+                art = Node::new(doc.alloc_id(), NodeKind::Repeat(spec));
+            } else if place == "a changed symbol" {
+                doc.symbols.push(vectorcraft_doc::Symbol { dynamic: true, name: "Solid".into(), art: Arc::new(art) });
+                art = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: "Solid".into(), xf: Affine::IDENTITY });
+                let fill = Some(Paint::solid(Color::BLACK));
+                art.extras_mut().symbol_overrides = vec![vectorcraft_doc::SymbolOverride { path: vec![0], fill, ..Default::default() }];
+            }
+            doc.insert(doc.default_layer(), 0, art).unwrap();
+
+            let out = export_legacy_ai(&doc, &LegacyAiOptions::default()).unwrap();
+            assert_eq!(out.warnings.iter().any(|w| w == HIDDEN), !kept, "{id} in {place}: {:?}", out.warnings);
+            let back = crate::import(&out.bytes).unwrap().document;
+            let small = |b: Rect| (b.width() - 13.0).abs() < 0.01 && (b.height() - 13.0).abs() < 0.01;
+            let mut found = false;
+            for art in back.layers.iter().chain(back.patterns.iter().flat_map(|p| &p.art)) {
+                art.walk(&mut |n| found |= n.path_data().is_some() && n.geometric_bounds().is_some_and(small));
+            }
+            assert_eq!(found, kept, "{id} in {place}");
+        }
+    }
+}
+
+/// What a live object makes its art from stays as it is, so the hidden objects that an effect there leaves out
+/// are reported before the expansion. A raster effect leaves them out there only where an effect around the
+/// live object makes plain art of it.
+#[test]
+fn hidden_objects_lost_in_a_live_object_are_reported_before_expansion() {
+    const BLUR: &str = "blur.gaussian";
+    const ZIG_ZAG: &str = "distort.zigZag";
+    for (inside, around, lost) in [
+        ("pathfinder.add", None, true),
+        ("threeD.extrude", None, true),
+        (BLUR, None, false),
+        (BLUR, Some(ZIG_ZAG), true),
+        (ZIG_ZAG, Some(ZIG_ZAG), false),
+        (ZIG_ZAG, Some(BLUR), true),
+    ] {
+        let mut doc = Document::new(200.0, 100.0);
+        let source = with_hidden_square(&mut doc, inside);
+        let spec = vectorcraft_doc::RepeatSpec::grid(vec![Arc::new(source)], 5.0, 5.0);
+        let repeat = Node::new(doc.alloc_id(), NodeKind::Repeat(spec));
+        let mut group = Node::group(doc.alloc_id(), vec![Arc::new(repeat)]);
+        group.appearance.effects.extend(around.map(|id| effect(id, serde_json::json!({}))));
+        doc.insert(doc.default_layer(), 0, group).unwrap();
+        let layers = doc.layers.clone();
+        for (hidden, reported) in [(HiddenObjects::Layer, (lost, false)), (HiddenObjects::Omit, (false, lost))] {
+            assert_eq!(keep_hidden_members(&mut doc, hidden), reported, "{inside} in a repeat, {around:?} around it");
+            assert_eq!(doc.layers, layers, "{inside} in a repeat, {around:?} around it");
+        }
+    }
+}
+
+/// Art that takes the place of a symbol instance keeps its hidden objects beside the image that a blur makes of
+/// the others, as a layer does. Those of an instance in it that a blur makes an image of are reported.
+#[test]
+fn art_in_place_of_an_instance_keeps_its_hidden_objects() {
+    const BLUR: &str = "blur.gaussian";
+    let mut doc = Document::new(200.0, 100.0);
+    let mut left = vectorcraft_effects::MAX_LOOKED_AT;
+    let group = with_hidden_square(&mut doc, BLUR);
+    let (id, off) = (group.id, group.children().unwrap()[1].id);
+    let mut art = Arc::new(group);
+    let index = doc.symbol_boxes().index();
+    assert!(keep_hidden_in(&mut doc, &mut art, true, &mut left, &index));
+    assert_eq!(art.id, id, "left as it is where the file leaves out hidden objects");
+    assert!(!keep_hidden_in(&mut doc, &mut art, false, &mut left, &index));
+    let [blurred, hidden] = art.children().unwrap().as_slice() else { panic!("a group of two: {art:?}") };
+    assert_eq!((blurred.id, hidden.id, hidden.visible), (id, off, false));
+    assert!(doc.peek_next_id() > art.id.0, "the document gives no id twice");
+
+    for (id, lost) in [(BLUR, true), ("stylize.dropShadow", false)] {
+        let panel = Arc::new(with_hidden_square(&mut doc, "distort.zigZag"));
+        doc.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: id.into(), art: panel });
+        let index = doc.symbol_boxes().index();
+        let mut instance = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: id.into(), xf: Affine::IDENTITY });
+        instance.appearance.effects.push(effect(id, serde_json::json!({})));
+        let mut art = Arc::new(Node::group(doc.alloc_id(), vec![Arc::new(instance)]));
+        for omit in [false, true] {
+            assert_eq!(keep_hidden_in(&mut doc, &mut art, omit, &mut left, &index), lost, "{id} on an instance, left out: {omit}");
+        }
+    }
+}
+
+/// A 3D effect leaves a group flat that holds an instance of a missing symbol, so the hidden object in it stays
+/// in its place.
+#[test]
+fn hidden_objects_stay_in_a_group_that_a_3d_effect_leaves_flat() {
+    for (symbol, flat) in [("Missing", true), ("Dot", false)] {
+        let mut doc = Document::new(200.0, 100.0);
+        let dot = shape(&mut doc, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), red(), Paint::None);
+        doc.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: "Dot".into(), art: Arc::new(dot) });
+        let mut group = with_hidden_square(&mut doc, "threeD.extrude");
+        let instance = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: symbol.into(), xf: Affine::IDENTITY });
+        group.children_mut().unwrap().push(Arc::new(instance));
+        doc.insert(doc.default_layer(), 0, group).unwrap();
+        let layers = doc.layers.clone();
+
+        assert_eq!(keep_hidden_members(&mut doc, HiddenObjects::Visible), (false, false), "{symbol}");
+        assert_eq!(doc.layers == layers, flat, "{symbol}");
+    }
+}
+
+/// The 3D effect of a layer takes the art beside a template sublayer, whatever that sublayer holds, and the hidden
+/// object there is reported. What an ordinary sublayer holds can leave the layer flat, with the object in it.
+#[test]
+fn a_3d_effect_reports_hidden_objects_beside_a_template_sublayer() {
+    for is_template in [true, false] {
+        let mut doc = Document::new(200.0, 100.0);
+        let mut group = with_hidden_square(&mut doc, "threeD.extrude");
+        let instance = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: "Missing".into(), xf: Affine::IDENTITY });
+        let mut sketch = Node::layer(doc.alloc_id(), "Sketch", vectorcraft_doc::LayerColor::Preset(0));
+        if let NodeKind::Layer { template, children, .. } = &mut sketch.kind {
+            *template = is_template;
+            children.push(Arc::new(instance));
+        }
+        let mut children = std::mem::take(group.children_mut().unwrap());
+        children.push(Arc::new(sketch));
+        let layer = Arc::make_mut(&mut doc.layers[0]);
+        layer.appearance = group.appearance;
+        *layer.children_mut().unwrap() = children;
+
+        for (hidden, reported) in [(HiddenObjects::Layer, (is_template, false)), (HiddenObjects::Omit, (false, is_template))] {
+            assert_eq!(keep_hidden_members(&mut doc, hidden), reported, "a template: {is_template}, hidden objects: {hidden:?}");
+        }
+    }
+}
+
+/// The effects of a layer leave its template sublayers out, so the hidden objects in the symbols and live objects
+/// of those are not reported as lost.
+#[test]
+fn hidden_objects_in_the_symbols_and_repeats_of_a_template_sublayer_are_not_reported() {
+    for (is_template, repeats) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut doc = Document::new(200.0, 100.0);
+        let (around, object) = if repeats {
+            let source = Arc::new(with_hidden_square(&mut doc, "blur.gaussian"));
+            ("distort.zigZag", NodeKind::Repeat(vectorcraft_doc::RepeatSpec::grid(vec![source], 5.0, 5.0)))
+        } else {
+            let art = Arc::new(with_hidden_square(&mut doc, "distort.zigZag"));
+            doc.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: "Panel".into(), art });
+            ("blur.gaussian", NodeKind::SymbolInstance { symbol: "Panel".into(), xf: Affine::IDENTITY })
+        };
+        let object = Node::new(doc.alloc_id(), object);
+        let mut sketch = Node::layer(doc.alloc_id(), "Sketch", vectorcraft_doc::LayerColor::Preset(0));
+        if let NodeKind::Layer { template, children, .. } = &mut sketch.kind {
+            (*template, *children) = (is_template, vec![Arc::new(object)]);
+        }
+        let layer = Arc::make_mut(&mut doc.layers[0]);
+        layer.appearance.effects.push(effect(around, serde_json::json!({})));
+        layer.children_mut().unwrap().push(Arc::new(sketch));
+
+        for (hidden, reported) in [(HiddenObjects::Layer, (!is_template, false)), (HiddenObjects::Omit, (false, !is_template))] {
+            assert_eq!(keep_hidden_members(&mut doc, hidden), reported, "a template: {is_template}, a repeat: {repeats}");
+        }
+    }
+}
+
+/// A blur on a symbol instance leaves out the instances in template sublayers of its art.
+#[test]
+fn hidden_objects_in_nested_symbols_on_template_sublayers_are_not_reported() {
+    for is_template in [true, false] {
+        let mut doc = Document::new(200.0, 100.0);
+        let inner = Arc::new(with_hidden_square(&mut doc, "distort.zigZag"));
+        doc.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: "Inner".into(), art: inner });
+        let instance = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: "Inner".into(), xf: Affine::IDENTITY });
+        let mut sketch = Node::layer(doc.alloc_id(), "Sketch", vectorcraft_doc::LayerColor::Preset(0));
+        if let NodeKind::Layer { template, children, .. } = &mut sketch.kind {
+            (*template, *children) = (is_template, vec![Arc::new(instance)]);
+        }
+        let square = shape(&mut doc, shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 20.0)), red(), Paint::None);
+        let outer = Node::group(doc.alloc_id(), vec![Arc::new(square), Arc::new(sketch)]);
+        doc.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: "Outer".into(), art: Arc::new(outer) });
+        let mut instance = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: "Outer".into(), xf: Affine::IDENTITY });
+        instance.appearance.effects.push(effect("blur.gaussian", serde_json::json!({})));
+        doc.insert(doc.default_layer(), 0, instance).unwrap();
+
+        assert_eq!(keep_hidden_members(&mut doc, HiddenObjects::Layer), (!is_template, false), "a template: {is_template}");
+    }
+}
+
+/// An effect in a template sublayer of a blurred layer is applied by itself, so the hidden object that it leaves
+/// out is reported where the file leaves out hidden objects.
+#[test]
+fn hidden_objects_omitted_by_a_blur_in_a_template_sublayer_are_reported() {
+    for inner_blur in [true, false] {
+        let mut doc = Document::new(200.0, 100.0);
+        let mut group = with_hidden_square(&mut doc, "blur.gaussian");
+        if !inner_blur {
+            group.appearance.effects.clear();
+        }
+        let mut sketch = Node::layer(doc.alloc_id(), "Sketch", vectorcraft_doc::LayerColor::Preset(0));
+        if let NodeKind::Layer { template, children, .. } = &mut sketch.kind {
+            (*template, *children) = (true, vec![Arc::new(group)]);
+        }
+        let layer = Arc::make_mut(&mut doc.layers[0]);
+        layer.appearance.effects.push(effect("blur.gaussian", serde_json::json!({})));
+        layer.children_mut().unwrap().push(Arc::new(sketch));
+
+        assert_eq!(keep_hidden_members(&mut doc, HiddenObjects::Omit), (false, inner_blur), "inner blur: {inner_blur}");
+    }
+}
+
+/// The fill of a group in a blurred one paints the shapes in it that have no paint or 0% opacity. A hidden object
+/// over that fill stays over the image, and one that the fill covers stays under it.
+#[test]
+fn hidden_objects_keep_their_side_of_the_fill_of_a_group() {
+    let places = [(true, true, true), (false, true, false), (false, false, true)];
+    let cases = ["unpainted path", "clear path", "clear mesh"].into_iter().flat_map(|member| places.map(|place| (member, place)));
+    for (member, (fill_below, in_filled, over)) in cases {
+        let mut doc = Document::new(100.0, 100.0);
+        let square = shapes::rectangle(Rect::new(20.0, 20.0, 80.0, 80.0));
+        let mut bare = match member {
+            "clear mesh" => {
+                let at = |u, v| Point::new(20.0 + 60.0 * u, 20.0 + 60.0 * v);
+                let mesh = vectorcraft_doc::live::GradientMesh::from_surface(1, 1, &at, &|_, _| Color::BLACK);
+                Node::new(doc.alloc_id(), NodeKind::Mesh(mesh))
+            }
+            "clear path" => shape(&mut doc, square.clone(), red(), Paint::None),
+            _ => shape(&mut doc, square.clone(), Paint::None, Paint::None),
+        };
+        bare.opacity = if member == "unpainted path" { 1.0 } else { 0.0 };
+        let mut off = shape(&mut doc, square, red(), Paint::None);
+        off.visible = false;
+        let (mut inside, mut beside) = (vec![Arc::new(bare)], vec![]);
+        (if in_filled { &mut inside } else { &mut beside }).push(Arc::new(off));
+        let mut filled = Node::group(doc.alloc_id(), inside);
+        filled.appearance.set_fill(red());
+        filled.appearance.set_contents_at(usize::from(fill_below));
+        beside.insert(0, Arc::new(filled));
+        let mut group = Node::group(doc.alloc_id(), beside);
+        group.appearance.effects.push(effect("blur.gaussian", serde_json::json!({})));
+        let id = doc.insert(doc.default_layer(), 0, group).unwrap();
+
+        keep_hidden_members(&mut doc, HiddenObjects::Layer);
+        let holder = &doc.layers[0].children().unwrap()[0];
+        let image = holder.children().unwrap().iter().position(|c| c.id == id);
+        assert_eq!(image, Some(usize::from(!over)), "{member}, fill below the contents: {fill_below}, hidden in that group: {in_filled}");
+    }
+}
+
+/// The hidden object after a group with a fill that paints nothing goes under the image.
+#[test]
+fn hidden_objects_after_a_group_fill_that_paints_nothing_stay_below_the_image() {
+    for case in ["transparent fill", "empty group", "unpainted symbol"] {
+        let mut doc = Document::new(100.0, 100.0);
+        let square = shapes::rectangle(Rect::new(20.0, 20.0, 80.0, 80.0));
+        let (member, fill) = match case {
+            "empty group" => (Node::group(doc.alloc_id(), vec![]), red()),
+            "unpainted symbol" => {
+                let art = Arc::new(shape(&mut doc, square.clone(), Paint::None, Paint::None));
+                doc.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: "Square".into(), art });
+                (Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: "Square".into(), xf: Affine::IDENTITY }), red())
+            }
+            _ => {
+                let bare = shape(&mut doc, square.clone(), Paint::None, Paint::None);
+                let stops = [0.0, 1.0].map(|offset| GradientStop { opacity: 0.0, ..GradientStop::new(offset, Color::BLACK) });
+                let gradient = Gradient::new(GradientKind::Linear, stops.to_vec());
+                (bare, Paint::Gradient(Box::new(GradientPaint::new(gradient))))
+            }
+        };
+        let mut off = shape(&mut doc, square.clone(), red(), Paint::None);
+        off.visible = false;
+        let hidden_id = off.id;
+        let shown = shape(&mut doc, square, red(), Paint::None);
+        let mut filled = Node::group(doc.alloc_id(), vec![Arc::new(member)]);
+        filled.appearance.set_fill(fill);
+        filled.appearance.set_contents_at(1);
+        let mut group = Node::group(doc.alloc_id(), vec![Arc::new(filled), Arc::new(off), Arc::new(shown)]);
+        group.appearance.effects.push(effect("blur.gaussian", serde_json::json!({})));
+        let id = doc.insert(doc.default_layer(), 0, group).unwrap();
+
+        assert_eq!(keep_hidden_members(&mut doc, HiddenObjects::Layer), (false, false), "{case}");
+        let holder = &doc.layers[0].children().unwrap()[0];
+        let [hidden, blurred] = holder.children().unwrap().as_slice() else { panic!("a group of two: {holder:?}") };
+        assert_eq!((hidden.id, hidden.visible, blurred.id), (hidden_id, false, id), "{case}");
+    }
+}
+
+/// A layer or group of `members` with `effects`.
+fn dressed(doc: &mut Document, layer: bool, members: Vec<Node>, effects: Vec<vectorcraft_doc::Effect>) -> Node {
+    let id = doc.alloc_id();
+    let mut n = if layer { Node::layer(id, "Layer", vectorcraft_doc::LayerColor::Preset(0)) } else { Node::group(id, vec![]) };
+    *n.children_mut().unwrap() = members.into_iter().map(Arc::new).collect();
+    n.appearance.effects = effects;
+    n
+}
+
+/// Put `n`, a layer or group, in `doc`, which is empty but for a layer.
+fn place_dressed(doc: &mut Document, n: Node) {
+    if n.is_layer() {
+        doc.layers = vec![Arc::new(n)];
+    } else {
+        doc.insert(doc.default_layer(), 0, n).unwrap();
+    }
+}
+
+/// An unpainted square with its corners at `from` and `to`, or a guide of its outline.
+fn bare_square(doc: &mut Document, from: f64, to: f64, as_guide: bool) -> Node {
+    let mut path = shape(doc, shapes::rectangle(Rect::new(from, from, to, to)), Paint::None, Paint::None);
+    if let NodeKind::Path { guide, .. } = &mut path.kind {
+        *guide = as_guide;
+    }
+    path
+}
+
+/// The pixels of an image of `doc`, 100 by 100.
+fn image_pixels(doc: &Document) -> Vec<u8> {
+    let options = vectorcraft_render::RenderOptions { background: None, skip_templates: true, ..Default::default() };
+    vectorcraft_render::Renderer::for_pictures().render_region_with(doc, Rect::new(0.0, 0.0, 100.0, 100.0), 1.0, &options).pixels
+}
+
+/// What the effects of a group or sublayer in a blurred one draw where its members have no paint counts as shown, as
+/// it does in an image of the two (`draws`): a hidden object after it goes over the image. One in it stays under
+/// its Crop Marks and over its white background. An effect that draws nothing there leaves it under. The image stays
+/// the same without the hidden objects, which the effects are measured with.
+#[test]
+fn hidden_objects_keep_their_side_of_what_the_effects_of_a_group_draw() {
+    let marks = |visible| vectorcraft_doc::Effect { visible, ..effect("cropMarks", serde_json::json!({})) };
+    let white = || effect("rasterize", serde_json::json!({"background": "white"}));
+    for layers in [false, true] {
+        for (drawing, held, within, draws, over) in [
+            (marks(true), "a path", false, true, true),
+            (marks(true), "a path", true, true, false),
+            (marks(true), "a guide", false, true, true),
+            (marks(true), "nothing", false, false, false),
+            (marks(true), "nothing", true, true, false),
+            (marks(true), "an empty white group", false, false, false),
+            (marks(false), "a path", false, false, false),
+            (white(), "a path", false, true, true),
+            (white(), "a path", true, true, true),
+            (white(), "a guide", false, false, false),
+            (white(), "nothing", false, false, false),
+            (white(), "nothing", true, true, true),
+            (effect("stylize.dropShadow", serde_json::json!({})), "a path", false, false, false),
+        ] {
+            let what = format!("{drawing:?} around {held}, a hidden object in it: {within}, layers: {layers}");
+            let mut doc = Document::new(100.0, 100.0);
+            let mut inside = match held {
+                "nothing" => vec![],
+                "an empty white group" => vec![dressed(&mut doc, false, vec![], vec![white()])],
+                _ => vec![bare_square(&mut doc, 30.0, 70.0, held == "a guide")],
+            };
+            let mut off = bare_square(&mut doc, 20.0, 80.0, false);
+            off.visible = false;
+            let mut beside = vec![];
+            (if within { &mut inside } else { &mut beside }).push(off);
+            beside.insert(0, dressed(&mut doc, layers, inside, vec![drawing]));
+            let outer = dressed(&mut doc, layers, beside, vec![effect("blur.gaussian", serde_json::json!({}))]);
+            let id = outer.id;
+            place_dressed(&mut doc, outer);
+            let pixels = image_pixels(&doc);
+            assert_eq!(pixels.iter().any(|&p| p != 0), draws, "{what}");
+
+            assert_eq!(keep_hidden_members(&mut doc, HiddenObjects::Layer), (false, false), "{what}");
+            assert!(image_pixels(&doc) == pixels, "{what}");
+            let mut image = None;
+            doc.layers[0].walk(&mut |n| image = image.or(n.children().and_then(|members| members.iter().position(|c| c.id == id))));
+            assert_eq!(image, Some(usize::from(!over)), "{what}");
+        }
+    }
+}
+
+/// The Crop Marks of a blurred layer or group go around its hidden objects too, with their strokes. They stay there in
+/// the image when the hidden objects are kept beside it. A Transform effect of a layer is measured without them, and
+/// that of a group with them, but without their strokes.
+#[test]
+fn effects_of_a_blurred_layer_or_group_stay_measured_as_with_its_hidden_objects() {
+    for layers in [false, true] {
+        for e in [effect("cropMarks", serde_json::json!({})), effect("distort.transform", serde_json::json!({"scaleH": 50.0}))] {
+            let [bare, stroked] = [0.0, 10.0].map(|width| {
+                let what = format!("{e:?}, layers: {layers}, stroke: {width}");
+                let mut doc = Document::new(100.0, 100.0);
+                let small = shape(&mut doc, shapes::rectangle(Rect::new(30.0, 30.0, 40.0, 40.0)), red(), Paint::None);
+                let mut off = bare_square(&mut doc, 20.0, 80.0, false);
+                off.visible = false;
+                if width > 0.0 {
+                    off.appearance = Appearance::basic(Paint::None, red(), width).into();
+                }
+                let outer = dressed(&mut doc, layers, vec![small, off], vec![e.clone(), effect("blur.gaussian", serde_json::json!({}))]);
+                place_dressed(&mut doc, outer);
+                let pixels = image_pixels(&doc);
+                assert_eq!(keep_hidden_members(&mut doc, HiddenObjects::Layer), (false, false), "{what}");
+                assert!(image_pixels(&doc) == pixels, "{what}");
+                pixels
+            });
+            assert_eq!(bare != stroked, e.id == "cropMarks", "{e:?}, layers: {layers}");
+        }
+    }
+}
+
+/// One limit holds for all that a file looks at to find what its blurred groups show, also to find the size of
+/// a white background. What is past it counts as shown, so a hidden object after it goes over the image.
+#[test]
+fn what_blurred_groups_show_is_looked_for_within_one_limit() {
+    // Four unpainted squares, or a group on white that only holds a guide, which is looked at twice.
+    for (white, mut left) in [(false, 4), (true, 3)] {
+        let mut doc = Document::new(100.0, 100.0);
+        for _ in 0..2 {
+            let mut members: Vec<_> = (0..if white { 1 } else { 4 }).map(|_| bare_square(&mut doc, 20.0, 80.0, white)).collect();
+            if white {
+                members = vec![dressed(&mut doc, false, members, vec![effect("rasterize", serde_json::json!({"background": "white"}))])];
+            }
+            let mut off = bare_square(&mut doc, 20.0, 80.0, false);
+            off.visible = false;
+            members.push(off);
+            let group = dressed(&mut doc, false, members, vec![effect("blur.gaussian", serde_json::json!({}))]);
+            place_dressed(&mut doc, group);
+        }
+        let source = doc.clone();
+        let mut layer = source.layers[0].clone();
+        let mut shows = Shows { doc: &source, boxes: &source.symbol_boxes(), left: &mut left };
+        keep_hidden(&mut shows, &mut layer, &mut HashSet::new(), &mut || doc.alloc_id(), Applied::expanded(&source));
+
+        let hidden_first: Vec<_> = layer.children().unwrap().iter().map(|holder| !holder.children().unwrap()[0].visible).collect();
+        assert_eq!(hidden_first, [true, false], "on white: {white}");
+    }
+}
+
 /// A copied clipping path keeps its outline with randomized Transform effects.
 #[test]
 fn a_hidden_pathfinder_member_keeps_the_randomized_clip_outline() {
@@ -6752,6 +7261,37 @@ fn a_symbol_in_a_nested_tile_is_reported() {
     assert_eq!(red_columns(&crate::import(&out.bytes).unwrap().document), Some((60, 119)));
 }
 
+/// A symbol in the tile of a pattern that paints only the art of a brush is reported as written as its art.
+/// It is not where another brush's art is stroked with that brush or painted with a tile that is, as a brush
+/// draws the first as a plain stroke and leaves the second out. A stroke at 0% opacity draws no brush art.
+#[test]
+fn a_symbol_in_a_tile_of_brush_art_is_reported() {
+    use vectorcraft_brush::{Brush, BrushKind, Scatter};
+    for (brush, opacity, reported) in [("Inner", 1.0, true), ("Outer", 1.0, false), ("Papered", 1.0, false), ("Inner", 0.0, false)] {
+        let mut doc = Document::new(200.0, 100.0);
+        let square = shapes::rectangle(Rect::new(20.0, 20.0, 80.0, 80.0));
+        let mut moved = shape(&mut doc, square.clone(), red(), Paint::None);
+        moved.appearance.effects.push(effect("distort.transform", serde_json::json!({"moveH": 40})));
+        doc.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: "Moved".into(), art: Arc::new(moved) });
+        let instance = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: "Moved".into(), xf: Affine::IDENTITY });
+        let inked = tiled(&mut doc, "Inked", instance);
+        let mut drawn = |brush: &str| {
+            let mut line = shape(&mut doc, square.clone(), Paint::None, red());
+            line.appearance.stroke_mut().unwrap().brush = Some(brush.into());
+            line
+        };
+        let (within, lined, mut stroked) = (drawn("Inner"), drawn("Inner"), drawn(brush));
+        stroked.appearance.stroke_mut().unwrap().opacity = opacity;
+        let papered = tiled(&mut doc, "Lined", lined);
+        let stamp = |name: &str, art: Node| Brush { name: name.into(), kind: BrushKind::Scatter(Scatter { art, ..Default::default() }) };
+        vectorcraft_brush::store(&mut doc, &[stamp("Inner", inked), stamp("Outer", within), stamp("Papered", papered)]);
+        doc.insert(doc.default_layer(), 0, stroked).unwrap();
+        assert_eq!(writes_live_objects(&doc, HiddenObjects::Layer), reported, "{brush} at {opacity}");
+        let out = export_legacy_ai(&doc, &LegacyAiOptions::default()).unwrap();
+        assert_eq!(out.warnings.iter().any(|w| w == LIVE), reported, "{brush} at {opacity}: {:?}", out.warnings);
+    }
+}
+
 /// A symbol in the tile of a pattern that fills a clipping path counts as written, and one in a tile that no
 /// path is filled with does not. The tile of a hidden clipping path counts only when hidden objects are written.
 #[test]
@@ -6957,13 +7497,40 @@ fn the_symbols_in_type_are_written_as_their_art() {
     }
 }
 
-/// The patterns that only the art of a brush or of an inline graphic paints with count as shown, those in
-/// the art of a brush that another brush's art draws with too. A graphic's symbols count also when the root
-/// of its art is hidden. Nothing counts through type or a stroke that is hidden or at 0% opacity.
+/// The steps of a blend in a symbol that type shows are written with the fills that their groups have of
+/// their own: the first step, a clipping group with the last key's red fill, covers its blue member.
+#[test]
+fn the_group_fills_of_blend_steps_in_type_are_written() {
+    use vectorcraft_doc::{BlendSpacing, BlendSpec};
+
+    let mut doc = Document::new(200.0, 100.0);
+    let left = shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 20.0));
+    let clip = shape(&mut doc, left.clone(), Paint::None, Paint::None);
+    let member = shape(&mut doc, left, Paint::solid(Color::rgb(0.0, 0.0, 1.0)), Paint::None);
+    let mut window = Node::group(doc.alloc_id(), vec![clip.into(), member.into()]);
+    window.set_clips(true);
+    let last = shape(&mut doc, shapes::rectangle(Rect::new(100.0, 0.0, 120.0, 20.0)), red(), Paint::None);
+    let spec = Box::new(BlendSpec { spacing: BlendSpacing::Steps(3), ..Default::default() });
+    let blend = Node::new(doc.alloc_id(), NodeKind::Blend { children: vec![window.into(), last.into()], spec });
+    doc.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: "Mark".into(), art: Arc::new(blend) });
+    let text = marked(&mut doc, "Mark");
+    doc.insert(doc.default_layer(), 0, text).unwrap();
+    doc.resolve_inline_art();
+    let drawn = red_columns(&doc);
+    assert!(drawn.is_some());
+    let out = export_legacy_ai(&doc, &LegacyAiOptions::default()).unwrap();
+    assert_eq!(red_columns(&crate::import(&out.bytes).unwrap().document), drawn);
+    assert!(!out.warnings.iter().any(|w| w == vectorcraft_effects::GROUP_PAINT_LEFT_OUT), "{:?}", out.warnings);
+}
+
+/// The patterns that only the art of a brush or of an inline graphic paints with count as shown. Those in
+/// the art of a brush that only another brush's art is stroked with do not, as that stroke is drawn plain. A
+/// graphic's symbols count also when the root of its art is hidden. Nothing counts through type or a stroke
+/// that is hidden or at 0% opacity.
 #[test]
 fn art_in_brushes_and_inline_graphics_counts_as_shown() {
     use vectorcraft_brush::{Brush, BrushKind, Scatter};
-    for case in ["shown", "hidden", "at 0% opacity"] {
+    for (case, brush) in [("shown", "Inner"), ("shown", "Outer"), ("hidden", "Inner"), ("at 0% opacity", "Inner")] {
         let mut doc = Document::new(200.0, 100.0);
         let square = shapes::rectangle(Rect::new(20.0, 20.0, 80.0, 80.0));
         let [first, second] = [(); 2].map(|()| shape(&mut doc, square.clone(), red(), Paint::None));
@@ -6977,7 +7544,7 @@ fn art_in_brushes_and_inline_graphics_counts_as_shown() {
             line.appearance.stroke_mut().unwrap().brush = Some(brush.into());
             line
         };
-        let (within, mut stroked) = (drawn("Inner"), drawn("Outer"));
+        let (within, mut stroked) = (drawn("Inner"), drawn(brush));
         vectorcraft_brush::store(&mut doc, &[stamp("Inner", inked), stamp("Outer", within)]);
         let mut text = marked(&mut doc, "Mark");
         for n in [&mut stroked, &mut text] {
@@ -6986,10 +7553,9 @@ fn art_in_brushes_and_inline_graphics_counts_as_shown() {
         }
         let root = Arc::new(Node::group(doc.alloc_id(), vec![Arc::new(stroked), Arc::new(text)]));
         let shown = Shown::by(&doc, vec![&root], true);
-        for tile in ["Inked", "Set"] {
-            assert_eq!(shown.patterns.contains(tile), case == "shown", "{tile}, {case}");
-        }
-        assert_eq!(shown.symbols.contains("Mark"), case == "shown", "{case}");
+        assert_eq!(shown.patterns.contains("Inked"), case == "shown" && brush == "Inner", "{brush}, {case}");
+        assert_eq!(shown.patterns.contains("Set"), case == "shown", "{brush}, {case}");
+        assert_eq!(shown.symbols.contains("Mark"), case == "shown", "{brush}, {case}");
     }
 }
 
@@ -7815,4 +8381,483 @@ fn cmyk_images_have_the_colors_the_canvas_shows() {
         assert_eq!(got.len(), 3);
         assert!(got.iter().zip(fill).all(|(a, b)| a.abs_diff(b) <= 2), "{got:?}, not {fill:?}");
     });
+}
+
+/// The notes of objects are left out with one warning, and their paths are still copied to the
+/// clipboard. An object without any data gives no warning.
+#[test]
+fn the_data_of_objects_is_left_out_with_one_warning() {
+    for noted in [false, true] {
+        let mut doc = Document::new(100.0, 100.0);
+        let layer = doc.layers[0].id;
+        for x in [10.0, 50.0] {
+            let mut n = shape(&mut doc, shapes::rectangle(Rect::new(x, 10.0, x + 20.0, 30.0)), red(), Paint::None);
+            if noted {
+                n.edit_attrs(|a| a.note = "Cut twice".into());
+            }
+            doc.insert(Some(layer), usize::MAX, n).unwrap();
+        }
+        let out = export_legacy_ai(&doc, &LegacyAiOptions::default()).unwrap();
+        let warnings = out.warnings.iter().filter(|w| *w == NOT_IN_LEGACY_FILES).count();
+        assert_eq!(warnings, usize::from(noted), "with notes: {noted}");
+        let written = out.bytes.clone();
+        assert_eq!(out.into_clipboard_paths(), Some(written), "with notes: {noted}");
+    }
+}
+
+/// Data gives a warning only where the file holds its object: in the art of a symbol that shows, not of one
+/// that no object shows, and in a hidden object unless those are left out.
+#[test]
+fn data_of_objects_that_the_file_does_not_hold_gives_no_warning() {
+    let warned = |hides: bool, shows: bool, hidden: HiddenObjects| {
+        let mut doc = Document::new(100.0, 100.0);
+        let layer = doc.layers[0].id;
+        let mut noted = shape(&mut doc, shapes::rectangle(Rect::new(10.0, 10.0, 30.0, 30.0)), red(), Paint::None);
+        noted.edit_attrs(|a| a.note = "Cut twice".into());
+        doc.symbols.push(Symbol { dynamic: false, name: "Mark".into(), art: Arc::new(noted) });
+        let plain = shape(&mut doc, shapes::rectangle(Rect::new(50.0, 10.0, 70.0, 30.0)), red(), Paint::None);
+        doc.insert(Some(layer), usize::MAX, plain).unwrap();
+        if shows {
+            let mut mark = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: "Mark".into(), xf: Affine::IDENTITY });
+            mark.visible = !hides;
+            doc.insert(Some(layer), usize::MAX, mark).unwrap();
+        }
+        let out = export_legacy_ai(&doc, &LegacyAiOptions { hidden, ..LegacyAiOptions::default() }).unwrap();
+        out.warnings.iter().any(|w| w == NOT_IN_LEGACY_FILES)
+    };
+    assert!(!warned(false, false, HiddenObjects::Layer), "a symbol without an instance");
+    assert!(warned(false, true, HiddenObjects::Omit), "a symbol with an instance that shows");
+    assert!(warned(true, true, HiddenObjects::Layer), "a hidden instance on a layer of its own");
+    assert!(!warned(true, true, HiddenObjects::Omit), "a hidden instance that is left out");
+}
+
+/// The file has the outlines of the members of a compound path and of a clipping path also where they are hidden
+/// or clear, so data on them gives the warning. The members are not painted themselves, so data in their
+/// patterns gives none.
+#[test]
+fn data_of_hidden_members_and_clipping_paths_gives_a_warning() {
+    type Change = fn(&mut Node);
+    let hide: Change = |n| n.visible = false;
+    let clear: Change = |n| n.opacity = 0.0;
+    let patterned: Change = |n| n.appearance = Appearance::basic(vectorcraft_doc::pattern::pattern_paint("Dots"), Paint::None, 0.0).into();
+    let note: Change = |n| n.edit_attrs(|a| a.note = "Cut twice".into());
+    let changes: [(&str, bool, Change, [bool; 3]); _] = [
+        ("shown", true, |_| {}, [true; 3]),
+        ("hidden", true, hide, [true, true, false]),
+        ("clear", true, clear, [true, true, false]),
+        ("hidden and without a note", false, hide, [false; 3]),
+        ("with a noted pattern", false, patterned, [false, true, true]),
+    ];
+    for (what, noted, change, found) in changes {
+        for (holder, found) in ["a compound path", "a clipping group", "a group"].into_iter().zip(found) {
+            let mut doc = noted_resources();
+            let mut inner = shape(&mut doc, shapes::rectangle(Rect::new(10.0, 10.0, 30.0, 30.0)), red(), Paint::None);
+            change(&mut inner);
+            if noted {
+                note(&mut inner);
+            }
+            inner.set_clipping_path(holder == "a clipping group");
+            let other = shape(&mut doc, shapes::rectangle(Rect::new(5.0, 5.0, 50.0, 50.0)), red(), Paint::None);
+            let children = vec![Arc::new(inner), Arc::new(other)];
+            let kind = match holder {
+                "a compound path" => NodeKind::Compound { children, rule: FillRule::EvenOdd },
+                _ => NodeKind::Group { children, clip: holder == "a clipping group" },
+            };
+            let mut n = Node::new(doc.alloc_id(), kind);
+            if holder == "a compound path" {
+                n.appearance = Appearance::basic(red(), Paint::None, 0.0).into();
+            }
+            doc.insert(doc.default_layer(), 0, n).unwrap();
+            let out = export_legacy_ai(&doc, &LegacyAiOptions { hidden: HiddenObjects::Omit, ..LegacyAiOptions::default() }).unwrap();
+            assert_eq!(out.warnings.iter().any(|w| w == NOT_IN_LEGACY_FILES), found, "a path {what} in {holder}");
+        }
+    }
+}
+
+/// A hidden clipping path that is a group clips by its visible members, at any depth, and by all paths of a
+/// compound path in it. Data on those objects gives the warning. Data on a hidden member, on a guide and on the
+/// art that a clip group in it clips gives none, because the file does not have their outlines.
+#[test]
+fn data_in_a_hidden_clipping_group_gives_a_warning_where_it_shapes_the_clip() {
+    type Make = fn(&mut Document, Node, Node) -> Node;
+    fn group(doc: &mut Document, children: Vec<Node>) -> Node {
+        Node::group(doc.alloc_id(), children.into_iter().map(Arc::new).collect())
+    }
+    fn hidden(mut n: Node) -> Node {
+        n.visible = false;
+        n
+    }
+    // Each makes the clipping path of an object with a note and one without.
+    let cases: [(&str, bool, Make); _] = [
+        ("a member", true, |doc, noted, plain| group(doc, vec![noted, plain])),
+        ("a hidden member", false, |doc, noted, plain| group(doc, vec![hidden(noted), plain])),
+        ("a clear member", true, |doc, mut noted, plain| {
+            noted.opacity = 0.0;
+            group(doc, vec![noted, plain])
+        }),
+        ("a member of a group in it", true, |doc, noted, plain| {
+            let inner = group(doc, vec![noted]);
+            group(doc, vec![inner, plain])
+        }),
+        ("a member of a hidden group in it", false, |doc, noted, plain| {
+            let inner = group(doc, vec![noted]);
+            group(doc, vec![hidden(inner), plain])
+        }),
+        ("a hidden path of a compound path in it", true, |doc, noted, plain| {
+            let children = vec![Arc::new(hidden(noted)), Arc::new(plain)];
+            let compound = Node::new(doc.alloc_id(), NodeKind::Compound { children, rule: FillRule::EvenOdd });
+            group(doc, vec![compound])
+        }),
+        ("the hidden clipping path of a clip group in it", true, |doc, noted, plain| {
+            let mut inner = group(doc, vec![hidden(noted), plain]);
+            inner.set_clips(true);
+            group(doc, vec![inner])
+        }),
+        ("the clipped art of a clip group in it", false, |doc, noted, plain| {
+            let mut inner = group(doc, vec![plain, noted]);
+            inner.set_clips(true);
+            group(doc, vec![inner])
+        }),
+        ("a key of a blend in it", true, |doc, noted, plain| {
+            let children = vec![Arc::new(noted), Arc::new(plain)];
+            let blend = Node::new(doc.alloc_id(), NodeKind::Blend { children, spec: Box::default() });
+            group(doc, vec![blend])
+        }),
+        ("a guide in it", false, |doc, mut noted, plain| {
+            if let NodeKind::Path { guide, .. } = &mut noted.kind {
+                *guide = true;
+            }
+            group(doc, vec![noted, plain])
+        }),
+    ];
+    for (what, found, make) in cases {
+        let mut doc = Document::new(100.0, 100.0);
+        let mut noted = shape(&mut doc, shapes::rectangle(Rect::new(10.0, 10.0, 30.0, 30.0)), red(), Paint::None);
+        noted.edit_attrs(|a| a.note = "Cut twice".into());
+        let plain = shape(&mut doc, shapes::rectangle(Rect::new(40.0, 10.0, 60.0, 30.0)), red(), Paint::None);
+        let clip = hidden(make(&mut doc, noted, plain));
+        let art = shape(&mut doc, shapes::rectangle(Rect::new(5.0, 5.0, 70.0, 50.0)), red(), Paint::None);
+        let mut n = group(&mut doc, vec![clip, art]);
+        n.set_clips(true);
+        doc.insert(doc.default_layer(), 0, n).unwrap();
+        let out = export_legacy_ai(&doc, &LegacyAiOptions { hidden: HiddenObjects::Omit, ..LegacyAiOptions::default() }).unwrap();
+        assert_eq!(out.warnings.iter().any(|w| w == NOT_IN_LEGACY_FILES), found, "{what}: {:?}", out.warnings);
+    }
+}
+
+/// The file has no ruler guides, so data on them gives no warning, on a layer or on a sublayer.
+#[test]
+fn data_of_ruler_guides_gives_no_warning() {
+    for nested in [false, true] {
+        let mut doc = Document::new(100.0, 100.0);
+        let ruler = NodeKind::RulerGuide { vertical: true, pos: 20.0, angle: 0.0, artboard: None };
+        let mut guide = Node::new(doc.alloc_id(), ruler);
+        guide.edit_attrs(|a| a.note = "Cut twice".into());
+        let square = shape(&mut doc, shapes::rectangle(Rect::new(10.0, 10.0, 30.0, 30.0)), red(), Paint::None);
+        let mut children = vec![Arc::new(square), Arc::new(guide)];
+        if nested {
+            let mut sublayer = Node::layer(doc.alloc_id(), "Guides", vectorcraft_doc::LayerColor::Preset(2));
+            *sublayer.children_mut().unwrap() = children;
+            children = vec![Arc::new(sublayer)];
+        }
+        *Arc::make_mut(&mut doc.layers[0]).children_mut().unwrap() = children;
+        let out = export_legacy_ai(&doc, &LegacyAiOptions::default()).unwrap();
+        assert!(!out.warnings.iter().any(|w| w == NOT_IN_LEGACY_FILES), "in a sublayer: {nested}, {:?}", out.warnings);
+    }
+}
+
+/// A document whose pattern Dots, brush Ribbon and symbol Mark hold an object with a note, with an Art brush
+/// Plain, a Calligraphic brush Nib and a dynamic symbol Badge, a red square, that have none.
+fn noted_resources() -> Document {
+    use vectorcraft_brush::{ArtBrush, Brush, BrushKind, Calligraphic};
+    let mut doc = Document::new(100.0, 100.0);
+    let square = shape(&mut doc, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), red(), Paint::None);
+    let mut noted = square.clone();
+    noted.edit_attrs(|a| a.note = "Cut twice".into());
+    doc.patterns.push(vectorcraft_doc::PatternDef::new("Dots", vec![Arc::new(noted.clone())]));
+    doc.symbols.push(vectorcraft_doc::Symbol { name: "Mark".into(), art: Arc::new(noted.clone()), dynamic: false });
+    doc.symbols.push(vectorcraft_doc::Symbol { name: "Badge".into(), art: Arc::new(square.clone()), dynamic: true });
+    let ribbon = Brush { name: "Ribbon".into(), kind: BrushKind::Art(ArtBrush { art: noted, ..ArtBrush::default() }) };
+    let plain = Brush { name: "Plain".into(), kind: BrushKind::Art(ArtBrush { art: square, ..ArtBrush::default() }) };
+    let nib = Brush { name: "Nib".into(), kind: BrushKind::Calligraphic(Calligraphic::default()) };
+    vectorcraft_brush::store(&mut doc, &[ribbon, plain, nib]);
+    doc
+}
+
+/// Does the file of `doc` with `n` on its layer give the warning about the data of objects?
+fn data_warned(mut doc: Document, n: Node) -> bool {
+    doc.insert(doc.default_layer(), 0, n).unwrap();
+    let out = export_legacy_ai(&doc, &LegacyAiOptions::default()).unwrap();
+    out.warnings.iter().any(|w| w == NOT_IN_LEGACY_FILES)
+}
+
+/// Data in a symbol gives a warning where the symbol is a graphic in type that an effect reshapes, and data in a
+/// pattern's tile where an instance changes the fill of its symbol's art to the pattern.
+#[test]
+fn data_in_the_symbols_of_type_and_the_patterns_of_instances_gives_a_warning() {
+    for (symbol, data) in [("Mark", true), ("Badge", false)] {
+        let mut doc = noted_resources();
+        let mut text = vectorcraft_doc::TextObject::point(Point::new(20.0, 40.0), "A", vectorcraft_doc::CharStyle::default());
+        text.runs.push(vectorcraft_doc::TextRun::inline(vectorcraft_doc::InlineArt::new(symbol), vectorcraft_doc::CharStyle::default()));
+        let mut n = Node::new(doc.alloc_id(), NodeKind::Text(Box::new(text)));
+        n.appearance.effects.push(effect("distort.transform", serde_json::json!({"moveH": 5})));
+        assert_eq!(data_warned(doc, n), data, "{symbol} in type");
+    }
+    for (fill, data) in [(vectorcraft_doc::pattern::pattern_paint("Dots"), true), (red(), false)] {
+        let mut doc = noted_resources();
+        let mut n = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: "Badge".into(), xf: Affine::translate((20.0, 20.0)) });
+        n.extras_mut().symbol_overrides.push(vectorcraft_doc::SymbolOverride { fill: Some(fill), ..Default::default() });
+        assert_eq!(data_warned(doc, n), data, "an instance that changes the fill");
+    }
+}
+
+/// Data in the tile of a pattern and in the art of a brush gives a warning where a fill or stroke that shows
+/// draws with them.
+#[test]
+fn data_in_the_tile_or_the_brush_that_an_object_draws_with_gives_a_warning() {
+    use vectorcraft_doc::pattern::pattern_paint;
+    type Change = fn(&mut Appearance);
+    // A stroke of the pattern with the brush `name`.
+    fn brushed(a: &mut Appearance, name: &str) {
+        *a = Appearance::basic(Paint::None, pattern_paint("Dots"), 2.0);
+        a.stroke_mut().unwrap().brush = Some(name.into());
+    }
+    let warned = |paint: Change| {
+        let mut doc = noted_resources();
+        let mut n = shape(&mut doc, shapes::rectangle(Rect::new(20.0, 20.0, 60.0, 60.0)), red(), red());
+        paint(&mut n.appearance);
+        data_warned(doc, n)
+    };
+    let cases: [(&str, bool, Change); _] = [
+        ("plain colors", false, |_| {}),
+        ("a hidden pattern stroke", false, |a| {
+            *a = Appearance::basic(red(), pattern_paint("Dots"), 2.0);
+            a.stroke_mut().unwrap().visible = false;
+        }),
+        ("a brush", true, |a| a.stroke_mut().unwrap().brush = Some("Ribbon".into())),
+        ("a brush without art", false, |a| a.stroke_mut().unwrap().brush = Some("Nib".into())),
+        ("a brush without art and a pattern", true, |a| brushed(a, "Nib")),
+        ("a brush that the document doesn't have", false, |a| a.stroke_mut().unwrap().brush = Some("Missing".into())),
+        ("a brush that the document doesn't have and a pattern", true, |a| brushed(a, "Missing")),
+        ("a brush whose art has no data, in place of a pattern", false, |a| brushed(a, "Plain")),
+        // The stroke is drawn without a brush, though the document has one of that name.
+        ("a brush of a missing placed file", false, |a| {
+            let stroke = a.stroke_mut().unwrap();
+            stroke.brush = Some("Ribbon".into());
+            stroke.brush_placement = Some("legacy-ai-missing-brushes".into());
+        }),
+    ];
+    for (what, data, paint) in cases {
+        assert_eq!(warned(paint), data, "{what}");
+    }
+}
+
+/// A stroke with a brush of a placed file draws neither its own paint nor the document's brush of the same name,
+/// so data in those gives no warning. Data in the art of the placed file's brush does.
+#[test]
+fn only_data_in_the_placed_files_brush_gives_a_warning_where_a_stroke_draws_it() {
+    use vectorcraft_brush::{ArtBrush, Brush, BrushKind};
+    for (file_brush_noted, from_file, data) in [(false, true, false), (true, true, true), (false, false, true)] {
+        let mut source = noted_resources();
+        if !file_brush_noted {
+            let art = shape(&mut source, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), red(), Paint::None);
+            vectorcraft_brush::store(&mut source, &[Brush { name: "Ribbon".into(), kind: BrushKind::Art(ArtBrush { art, ..ArtBrush::default() }) }]);
+        }
+        let mut doc = noted_resources();
+        let key = format!("legacy-ai-placed-ribbon-{file_brush_noted}-{from_file}");
+        crate::brush_samples::place(&mut doc, source, vec![], &key);
+        let mut look = Appearance::basic(Paint::None, vectorcraft_doc::pattern::pattern_paint("Dots"), 2.0);
+        let stroke = look.stroke_mut().unwrap();
+        stroke.brush = Some("Ribbon".into());
+        stroke.brush_placement = from_file.then(|| key.as_str().into());
+        let n = Node::path(doc.alloc_id(), shapes::rectangle(Rect::new(20.0, 20.0, 60.0, 60.0)), look);
+        assert_eq!(data_warned(doc, n), data, "the file's brush has data: {file_brush_noted}, the stroke draws it: {from_file}");
+    }
+}
+
+/// A brush draws its art also when the root of the art is hidden, without the other hidden objects in it.
+#[test]
+fn data_in_the_hidden_root_of_a_brushs_art_gives_a_warning() {
+    use vectorcraft_brush::{ArtBrush, Brush, BrushKind};
+    for (what, in_group, data) in [("the root", false, true), ("an object in it", true, false)] {
+        let mut doc = Document::new(100.0, 100.0);
+        let mut art = shape(&mut doc, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), red(), Paint::None);
+        art.edit_attrs(|a| a.note = "Cut twice".into());
+        art.visible = false;
+        if in_group {
+            let shown = shape(&mut doc, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), red(), Paint::None);
+            art = Node::group(doc.alloc_id(), vec![Arc::new(shown), Arc::new(art)]);
+        }
+        vectorcraft_brush::store(&mut doc, &[Brush { name: "Ribbon".into(), kind: BrushKind::Art(ArtBrush { art, ..ArtBrush::default() }) }]);
+        let mut n = shape(&mut doc, shapes::rectangle(Rect::new(20.0, 20.0, 60.0, 60.0)), Paint::None, red());
+        n.appearance.stroke_mut().unwrap().brush = Some("Ribbon".into());
+        doc.insert(doc.default_layer(), 0, n).unwrap();
+        let out = export_legacy_ai(&doc, &LegacyAiOptions { hidden: HiddenObjects::Omit, ..LegacyAiOptions::default() }).unwrap();
+        assert_eq!(out.warnings.iter().any(|w| w == NOT_IN_LEGACY_FILES), data, "{what} is hidden: {:?}", out.warnings);
+    }
+}
+
+/// Data in a tile of a Pattern brush gives a warning only where a stroke can draw the tile: a closed path has no
+/// start tile, and its corners turn one way. A reflected symbol turns them the other way, so both corner tiles
+/// count there.
+#[test]
+fn data_in_a_tile_of_a_brush_gives_a_warning_where_the_path_draws_it() {
+    use vectorcraft_brush::{Brush, BrushKind, PatternBrush};
+    // A document with a brush whose tile `noted`, by its number, has a note.
+    let with_tiles = |noted: usize| {
+        let mut doc = Document::new(100.0, 100.0);
+        let mut tile = |number: usize| {
+            let mut n = shape(&mut doc, shapes::rectangle(Rect::new(0.0, 0.0, 4.0, 4.0)), red(), Paint::None);
+            if number == noted {
+                n.edit_attrs(|a| a.note = "Cut twice".into());
+            }
+            n
+        };
+        let (side, outer, inner, start) = (tile(0), tile(1), tile(2), tile(3));
+        let tiles = PatternBrush { side, outer_corner: Some(outer), inner_corner: Some(inner), start: Some(start), ..PatternBrush::default() };
+        vectorcraft_brush::store(&mut doc, &[Brush { name: "Tiles".into(), kind: BrushKind::Pattern(tiles) }]);
+        doc
+    };
+    let stroked = |doc: &mut Document, path: PathData| {
+        let mut n = shape(doc, path, Paint::None, red());
+        n.appearance.stroke_mut().unwrap().brush = Some("Tiles".into());
+        n
+    };
+    let closed = || shapes::rectangle(Rect::new(20.0, 20.0, 60.0, 60.0));
+    let open = || shapes::line(Point::new(10.0, 80.0), Point::new(90.0, 80.0));
+    for (what, paths, data) in [
+        ("a closed path", vec![closed()], false),
+        ("an open path", vec![open()], true),
+        ("an open path below a closed one", vec![open(), closed()], true),
+        ("an open path above a closed one", vec![closed(), open()], true),
+    ] {
+        let mut doc = with_tiles(3);
+        let paths = paths.into_iter().map(|path| Arc::new(stroked(&mut doc, path))).collect();
+        let group = Node::group(doc.alloc_id(), paths);
+        assert_eq!(data_warned(doc, group), data, "a note in the start tile, {what}");
+    }
+    let corners_warned = |place: Option<Affine>| {
+        let warned = |noted: usize| {
+            let mut doc = with_tiles(noted);
+            let mut n = stroked(&mut doc, closed());
+            if let Some(xf) = place {
+                doc.symbols.push(vectorcraft_doc::Symbol { name: "Frame".into(), art: Arc::new(n), dynamic: false });
+                n = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: "Frame".into(), xf });
+            }
+            data_warned(doc, n)
+        };
+        [1, 2].into_iter().filter(|noted| warned(*noted)).count()
+    };
+    let reflected = Affine::translate((80.0, 0.0)) * Affine::scale_non_uniform(-1.0, 1.0);
+    for (what, place, tiles) in [
+        ("on the layer", None, 1),
+        ("in a turned symbol", Some(Affine::translate((70.0, 0.0)) * craft_geom::rotate_deg(30.0)), 1),
+        ("in a reflected symbol", Some(reflected), 2),
+    ] {
+        assert_eq!(corners_warned(place), tiles, "the corner tiles of a closed path {what}");
+    }
+}
+
+/// A symbol that shows is written also when the root of its art is hidden, without the other hidden objects
+/// in it. The tile of a pattern is written where a fill, a stroke or characters show the pattern, also from
+/// another pattern's tile, without the hidden objects in it.
+#[test]
+fn data_in_the_art_of_shown_symbols_and_patterns_gives_a_warning() {
+    use vectorcraft_doc::pattern::pattern_paint;
+
+    let noted = |doc: &mut Document, visible: bool| {
+        let mut n = shape(doc, shapes::rectangle(Rect::new(0.0, 0.0, 5.0, 5.0)), red(), Paint::None);
+        n.edit_attrs(|a| a.note = "Cut twice".into());
+        n.visible = visible;
+        Arc::new(n)
+    };
+    let warned = |doc: &Document| {
+        let out = export_legacy_ai(doc, &LegacyAiOptions { hidden: HiddenObjects::Omit, ..LegacyAiOptions::default() }).unwrap();
+        out.warnings.iter().any(|w| w == NOT_IN_LEGACY_FILES)
+    };
+    for (what, in_group, found) in [("the root", false, true), ("an object in it", true, false)] {
+        let mut doc = Document::new(100.0, 100.0);
+        let layer = doc.layers[0].id;
+        let hidden = noted(&mut doc, false);
+        let art = if in_group { Arc::new(Node::group(doc.alloc_id(), vec![hidden])) } else { hidden };
+        doc.symbols.push(Symbol { dynamic: false, name: "Mark".into(), art });
+        let mark = Node::new(doc.alloc_id(), NodeKind::SymbolInstance { symbol: "Mark".into(), xf: Affine::IDENTITY });
+        doc.insert(Some(layer), usize::MAX, mark).unwrap();
+        assert_eq!(warned(&doc), found, "{what} of the symbol's art is hidden");
+    }
+    let square = || shapes::rectangle(Rect::new(20.0, 20.0, 60.0, 60.0));
+    for (what, fill, stroke, visible, found) in [
+        ("a fill", pattern_paint("Marks"), Paint::None, true, true),
+        ("a stroke", Paint::None, pattern_paint("Marks"), true, true),
+        ("a fill, through another pattern", pattern_paint("Outer"), Paint::None, true, true),
+        ("a fill, with the object hidden", pattern_paint("Marks"), Paint::None, false, false),
+        ("no paint", red(), Paint::None, true, false),
+    ] {
+        let mut doc = Document::new(100.0, 100.0);
+        let layer = doc.layers[0].id;
+        let tile = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let inner = noted(&mut doc, visible);
+        let outer = shape(&mut doc, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), pattern_paint("Marks"), Paint::None);
+        for (name, art) in [("Marks", inner), ("Outer", Arc::new(outer))] {
+            doc.patterns.push(vectorcraft_doc::PatternDef { tile, ..vectorcraft_doc::PatternDef::new(name, vec![art]) });
+        }
+        let n = shape(&mut doc, square(), fill, stroke);
+        doc.insert(Some(layer), usize::MAX, n).unwrap();
+        assert_eq!(warned(&doc), found, "the pattern with a note as {what}");
+    }
+    let mut doc = Document::new(100.0, 100.0);
+    let layer = doc.layers[0].id;
+    let art = noted(&mut doc, true);
+    doc.patterns.push(vectorcraft_doc::PatternDef::new("Marks", vec![art]));
+    let style = CharStyle { size: 20.0, fill: pattern_paint("Marks"), ..CharStyle::default() };
+    let text = Node::new(doc.alloc_id(), NodeKind::Text(Box::new(TextObject::point(Point::new(20.0, 50.0), "Hi", style))));
+    doc.insert(Some(layer), usize::MAX, text).unwrap();
+    assert!(warned(&doc), "the pattern with a note on characters");
+}
+
+/// The art of an inline graphic is written with the outlines of the type that shows it, also where an effect
+/// reshapes them, but not for type that only clips or where it doesn't fit in the type's frame. Data in that art
+/// gives a warning where it is written.
+#[test]
+fn data_in_an_inline_graphic_gives_a_warning_where_its_art_is_written() {
+    let moved = || effect("distort.transform", serde_json::json!({"moveH": 5}));
+    // The frame has room for the letter on its first line, and none for a second line.
+    let small = || vectorcraft_doc::TextKind::Area { frame: shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 30.0)) };
+    // The clipping type with its paint, and whether it is marked as the clipping path.
+    for (what, on_type, on_group, clip, frame, written) in [
+        ("type", false, false, None, None, true),
+        ("type with an effect", true, false, None, None, true),
+        ("type in a group with an effect", false, true, None, None, true),
+        ("type in a frame that is too small", false, false, None, Some(small()), false),
+        ("type that clips and paints", false, false, Some((red(), true)), None, true),
+        ("type that only clips", false, false, Some((Paint::None, true)), None, false),
+        ("type that only clips, as the first object", false, false, Some((Paint::None, false)), None, false),
+    ] {
+        let mut doc = Document::new(400.0, 100.0);
+        let mut mark = shape(&mut doc, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), Paint::solid(Color::rgb(0.0, 0.0, 1.0)), Paint::None);
+        mark.edit_attrs(|a| a.note = "Cut twice".into());
+        doc.symbols.push(Symbol { dynamic: false, name: "Mark".into(), art: Arc::new(mark) });
+        let (clips, marked) = (clip.is_some(), clip.as_ref().is_some_and(|(_, marked)| *marked));
+        let style = CharStyle { size: 20.0, fill: clip.map_or_else(red, |(paint, _)| paint), ..CharStyle::default() };
+        let mut t = TextObject::point(Point::new(20.0, 50.0), "O", style.clone());
+        t.kind = frame.unwrap_or(t.kind);
+        t.runs.push(TextRun::inline(vectorcraft_doc::InlineArt::new("Mark"), style));
+        let mut text = Node::new(doc.alloc_id(), NodeKind::Text(Box::new(t)));
+        text.appearance.effects.extend(on_type.then(moved));
+        text.set_clipping_path(marked);
+        let clipped = shape(&mut doc, shapes::rectangle(Rect::new(0.0, 0.0, 400.0, 100.0)), red(), Paint::None);
+        let children = vec![Arc::new(text), Arc::new(clipped)];
+        let mut group = Node::new(doc.alloc_id(), NodeKind::Group { children, clip: clips });
+        group.appearance.effects.extend(on_group.then(moved));
+        doc.insert(doc.default_layer(), 0, group).unwrap();
+        doc.resolve_inline_art();
+        let out = export_legacy_ai(&doc, &LegacyAiOptions::default()).unwrap();
+        let mut blue = false;
+        crate::import(&out.bytes).unwrap().document.walk(|n| {
+            let color = n.appearance.fill().and_then(|f| f.paint.color());
+            blue |= color.is_some_and(|c| c.to_rgba8(1.0)[2] > c.to_rgba8(1.0)[0]);
+        });
+        assert_eq!(blue, written, "the graphic is in the file, in {what}");
+        assert_eq!(out.warnings.iter().any(|w| w == NOT_IN_LEGACY_FILES), written, "in {what}: {:?}", out.warnings);
+    }
 }

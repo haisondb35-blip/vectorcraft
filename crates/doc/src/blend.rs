@@ -2362,7 +2362,7 @@ fn folded_anchors(sp: &SubPath) -> usize {
 /// draws more. A one-anchor path has no segments, open or closed, so none of its handles count; an
 /// open path's first incoming and last outgoing handles draw nothing and are not counted either. A
 /// path with no anchors is a point at the origin.
-fn point_of(sp: &SubPath) -> Option<Point> {
+pub fn point_of(sp: &SubPath) -> Option<Point> {
     let Some(f) = sp.anchors.first() else {
         return Some(Point::ZERO);
     };
@@ -5926,6 +5926,7 @@ fn link_weight(link: &crate::LinkInfo) -> usize {
         link.hash.as_ref().map_or(0, String::len),
         link.plate_names.iter().map(|(k, v)| k.len().saturating_add(v.len())).fold(link.plate_names.len(), usize::saturating_add),
         link.absent_plates.iter().map(String::len).fold(link.absent_plates.len(), usize::saturating_add),
+        link.pixels.profile().map_or(0, str::len),
     ]
     .into_iter()
     .fold(0, usize::saturating_add)

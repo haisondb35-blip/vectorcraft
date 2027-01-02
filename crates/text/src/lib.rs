@@ -35,6 +35,7 @@ mod kashida;
 mod kept;
 mod layout;
 pub mod letter_shapes;
+mod output_layouts;
 pub mod retype;
 mod sfnt;
 mod shape;
@@ -54,9 +55,11 @@ pub use context_alternates::{
     ContextAlternate, ContextAlternates, FeatureChange, alternate_changes, alternates_in_context, glyph_drawn_at, is_alternate_feature,
     shaped_features,
 };
-pub use craft_fonts::{CRAFT_FONTS, EmbeddedFace, FOLDER_FONTS, INTERFACE_FACES, LANGUAGE_NAME_FACES, PACKED_FONTS, PackedFace, WEB_FONTS, WebFont};
 #[cfg(target_arch = "wasm32")]
-pub use craft_fonts::{SERVED_FONTS, ServedFace};
+pub use craft_fonts::SERVED_FONTS;
+pub use craft_fonts::{
+    CRAFT_FONTS, EmbeddedFace, FOLDER_FONTS, INTERFACE_FACES, LANGUAGE_NAME_FACES, PACKED_FONTS, PackedFace, ServedFace, WEB_FONTS, WebFont,
+};
 /// The shared craft-fonts manifest reader, also used by the web font loader.
 pub use craft_fonts_build::parse_manifest as parse_font_manifest;
 pub use drawn_fonts::{FontName, WrittenType};
@@ -95,6 +98,7 @@ pub use layout::{
     MirroredBytes, decorations, drawn, fit_first_line, fit_lines, fit_source_lines, in_file_fonts, layout, layout_and_ink, layout_for_proof,
     layout_with, scaled, take_source_composer, uses_shaped_frame, wraps_by_box,
 };
+pub use output_layouts::{OutputLayouts, laid_out};
 pub use shape::{
     aki_space, cased_chars, cased_text, drawn_chars, drawn_clusters, has_single_ligature_segment, inseparable, is_cjk, is_east_asian_character,
     is_mark, kinsoku_set_from, line_breaks, line_start_space, repeat_base, shaped_texts, spacing_scale, undrawn_chars, undrawn_in_text,

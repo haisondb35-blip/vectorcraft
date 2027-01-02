@@ -19,6 +19,9 @@ use vectorcraft_tools::meshedit::EditPoints;
 pub(crate) enum EditValidation<'a> {
     /// Check an outline replacement before Global Edit applies it and snaps the result.
     GlobalEditOutline { peer: &'a Node, replacement: &'a Node },
+    /// The settled edit `doc` is refused with the error [`OUT_OF_RANGE`], as when it reaches past the canvas. It is taken
+    /// back after this.
+    OutOfRange { doc: &'a Document },
     BeforeCommit {
         before: &'a Document,
         doc: &'a Document,
@@ -583,9 +586,11 @@ pub(crate) struct Settled {
 
 /// Settles `doc` after `edit`: Global Edit passes it on to the other members, checking each outline
 /// with `check_outline`, and what follows other art follows it ([`refresh_after_edit`]). Refuses a
-/// result too deep or off the canvas, or a pattern being edited whose tile art comes to paint the
-/// pattern itself. For [`Session::edit`], and for `document.patch` beneath an interaction, which
-/// edits the interaction's documents itself.
+/// result too deep or off the canvas, a pattern being edited whose tile art comes to paint the
+/// pattern itself, art that the opacity mask being edited can't hold or that would go with its
+/// editing layer, and a member of the Global Edit moved off the drawing area. For
+/// [`Session::edit`], and for `document.patch` beneath an interaction, which edits the
+/// interaction's documents itself.
 pub(crate) fn settle(
     doc: &mut Arc<Document>,
     selection: &mut Selection,
@@ -613,6 +618,8 @@ pub(crate) fn settle(
     // The whole key moves, with the objects in it that the edit did not name. A clipping
     // group measures as its mask, so each object inside the key is checked on its own.
     let held_ids = held_keys.map(|keys| keys.hold(Arc::make_mut(doc))).unwrap_or_default();
+    // Before the refresh, which deletes the editing layer once the masked object or its mask is gone.
+    cmd::maskedit::check_edited_mask(before, doc)?;
     let (inline, snapped, wrap_warnings) = refresh_after_edit(before, before_sel, doc, selection, inline, placed_backdrops)?;
     // Art made again above can leave a Template Repeater without the source the edit kept.
     doc.recheck_template_sources()?;
@@ -632,6 +639,7 @@ pub(crate) fn settle(
     {
         return Err(out_of_range());
     }
+    cmd::globaledit::check_members_on_drawing_area(before, doc, &spread.edited)?;
     Ok(Settled { spread, snapped, wrap_warnings, inline })
 }
 
@@ -1191,7 +1199,11 @@ impl Session {
             let settled =
                 settle(&mut st.doc, &mut st.selection, &edit, st.global_edit.as_ref(), st.inline_resolved.as_ref(), &|peer, replacement| {
                     validate(EditValidation::GlobalEditOutline { peer, replacement })
-                })?;
+                });
+            if matches!(&settled, Err(EngineError::Other(message)) if message == OUT_OF_RANGE) {
+                validate(EditValidation::OutOfRange { doc: &st.doc })?;
+            }
+            let settled = settled?;
             (spread, snapped) = (settled.spread, settled.snapped);
             // Each object is measured once, however many of its points the edit names, and `settle`
             // has measured the selected ones.
@@ -1204,6 +1216,7 @@ impl Session {
                 }
             }
             if !objects_in_range(&st.doc, &Vec::from_iter(edited)) {
+                validate(EditValidation::OutOfRange { doc: &st.doc })?;
                 return Err(out_of_range());
             }
             validate(EditValidation::BeforeCommit {
@@ -1390,10 +1403,11 @@ impl Session {
         self.restore_selection_impl(uid, selection, false)
     }
 
-    /// A tool can finish inside a top-level command, before it switches documents. Record the
-    /// restored selection while the departing document is still active, just as a tool commit
-    /// records its edit before the command.
-    pub(crate) fn restore_tool_selection(&mut self, uid: u64, selection: Selection) -> Result<()> {
+    /// [`Session::restore_selection`] after a tool or its dialog drew. A tool can finish inside a
+    /// top-level command, before it switches documents. Record the restored selection while the
+    /// departing document is still active, just as a tool commit records its edit before the command.
+    /// The journal marks it as a restored selection, which playback skips when its objects are gone.
+    pub fn restore_tool_selection(&mut self, uid: u64, selection: Selection) -> Result<()> {
         self.restore_selection_impl(uid, selection, true)
     }
 
@@ -2351,8 +2365,6 @@ impl Session {
         // so the snapshot the interaction previews from and goes back to holds it.
         if !self.in_interaction() {
             self.finish_tool_edit_later()?;
-            // Those of an interaction that ended without a commit or a cancel.
-            self.preview_effect_origins.clear();
         }
         self.clear_deferred_overlay_cache();
         let paint = self.paint.clone();
@@ -2378,6 +2390,7 @@ impl Session {
             preview_removed_point: None,
             appearance_item_baseline,
             appearance_rows_changed: false,
+            symbol_entered: None,
             resumed_rollbacks: 0,
             kept_rollbacks: Arc::new(Interaction::NOT_KEPT.into()),
             revision: st.revision,
@@ -2390,6 +2403,8 @@ impl Session {
             tool_targets_lost: false,
             tool_start_doc: None,
             preview_commands: Vec::new(),
+            origins: Vec::new(),
+            replaced_effects: Vec::new(),
             preview_run: 0,
             screen_exports_written: Default::default(),
             preview_selection_changed: false,
@@ -2467,12 +2482,7 @@ impl Session {
         let place = self.preview_text_place();
         let had_place = self.has_preview_text_place();
         self.move_dialog_text_place_to_base();
-        self.preview_effect_origins.clear();
         let r = self.apply_preview(cmd, params, stored_snap_warning);
-        if r.is_err() {
-            // A failed preview is taken off, with what its steps noted.
-            self.preview_effect_origins.clear();
-        }
         if let Some(it) = self.active_mut().and_then(|st| {
             let shown = &st.doc;
             st.interaction.as_mut().filter(|it| Arc::ptr_eq(shown, &it.doc))
@@ -2628,6 +2638,8 @@ impl Session {
         // A selected object's converted appearance must not replace the current paints while
         // this tentative color-mode preview is still cancellable.
         let color_mode_paint = matches!(cmd, "file.documentColorMode" | "object.convertDocumentColorMode").then(|| self.paint.clone());
+        // The command that this preview runs in, if any, keeps what its own steps replaced.
+        let replaced_before = self.replaced_effects.len();
         let outer = std::mem::replace(&mut self.previewing, true);
         let rewrite_failed = rewrite_error.is_some();
         let r = if let Some(error) = rewrite_error {
@@ -2669,6 +2681,8 @@ impl Session {
         }
         let after_paint = r.is_ok().then(|| (base, self.paint.clone()));
         let after_item = self.active_appearance_item.clone();
+        let origins = self.take_preview_origins(cmd, &params);
+        let replaced_effects = self.replaced_effects.split_off(replaced_before);
         // A preview advances rollbacks when it discards an earlier preview that allocated node IDs, or
         // fails after discarding an earlier preview's document change, even when the command activates
         // another document.
@@ -2703,6 +2717,8 @@ impl Session {
             it.preview_queued = false;
             it.tool_preview = by_tool;
             it.clear_preview_commands();
+            it.note_preview_origins(origins);
+            it.replaced_effects = replaced_effects;
             if r.is_err() {
                 it.swatch_edits.clear();
                 it.delivered_swatch_edits.clear();
@@ -2732,6 +2748,13 @@ impl Session {
         r
     }
 
+    /// The origins that the preview `cmd`, which just ran with `params`, gave for the Action Studio list. They
+    /// are kept while recording is paused too, as it can be on again when the preview is committed.
+    fn take_preview_origins(&mut self, cmd: &str, params: &Value) -> cmd::actionstudio::StepOrigins {
+        let steps = std::mem::take(&mut self.step_origins);
+        if cmd == "command.batch" { steps } else { cmd::actionstudio::take_origin(self, cmd, params).map(|origin| (0, origin)).into_iter().collect() }
+    }
+
     pub fn commit_interaction(&mut self) -> Result<()> {
         // The interaction is taken below, so its starting state is read first: the commit is what
         // the previews that came before it changed.
@@ -2739,9 +2762,6 @@ impl Session {
         // Plug-in events wait for an open interaction only: a commit with none open ends nothing.
         let open = self.in_interaction() || self.holds_interaction();
         let r = self.commit_interaction_unwatched();
-        if !self.in_interaction() {
-            self.preview_effect_origins.clear();
-        }
         if let Some(before) = before {
             self.reveal_since(&before);
         }
@@ -2864,6 +2884,7 @@ impl Session {
         let Some(preview) = it.preview.take().or_else(|| (!direct.is_empty()).then(|| direct.remove(0))) else {
             it.note_not_kept();
             st.history.follow_current(&st.doc);
+            st.note_edit_after_entry(&it.doc);
             st.history.join_swatch_edits(it.swatch_edits);
             return Ok(());
         };
@@ -2912,6 +2933,8 @@ impl Session {
         );
         let stroke_before = cmd::actionstudio::StrokeSelectionSnapshot::capture(st, &it.doc, &it.selection, &preview.0);
         let stroke_art = it.preview_stroke_art;
+        let origins = std::mem::take(&mut it.origins);
+        let replaced_effects = std::mem::take(&mut it.replaced_effects);
         st.keep_interaction(it);
         // The drag drew an object on, or attached one to, the plane Automatic Plane Positioning
         // held: the plane is back in its place now, as view state (undoing the drag holds it again).
@@ -2956,6 +2979,7 @@ impl Session {
             self.repeater_last = repeater_last;
         }
         self.deliver_swatch_changes(uid, &swatch_edits, Delivery::Commit);
+        self.unwatch_effects(&replaced_effects);
         let (doc, journal, grouped) = (self.active().map(|d| d.uid), self.journal.len(), self.undo_group_docs());
         let mut entry = preview_with_direct(preview, direct);
         if repeat_preview_transform && entry.0 == "command.batch" {
@@ -2970,6 +2994,7 @@ impl Session {
         // The Action Studio list records the committed edit too: the journal block in
         // `execute` was skipped while the preview's interaction was open.
         let outer = self.set_drawn_by_hand(self.drawn_by_hand | by_tool);
+        self.step_origins = origins;
         let live = self.record_action_studio_after(&entry.0, &entry.1, stroke_before, stroke_art, &art_before, Vec::new());
         self.set_drawn_by_hand(outer);
         self.keep_take_back(live);
@@ -3135,7 +3160,6 @@ impl Session {
         if journal_dropped {
             self.journal_dropped_preview_commands();
         }
-        self.preview_effect_origins.clear();
         self.restore_preview_appearance_item();
         self.restore_preview_removed_point();
         self.clear_deferred_overlay_cache();

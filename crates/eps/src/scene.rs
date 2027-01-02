@@ -60,7 +60,7 @@ const IMAGE_ALPHA_L2: &str = "transparent image pixels are written white at Post
 const IMAGE_PARTLY: &str = "partly transparent image pixels are written over white";
 /// The warning for an image left out because it can't be decoded: the note raster exports give
 /// (`vectorcraft-engine`'s `rasterfx::undecoded_warning`).
-const UNDECODED: &str = "an image couldn't be decoded and is missing from the picture";
+pub(crate) const UNDECODED: &str = "an image couldn't be decoded and is missing from the picture";
 const LARGE_IMAGE: &str = "an image that is too large for EPS was left out";
 pub(crate) const SPOT_GRADIENTS_RGB: &str = "gradients mixing a spot color with RGB or Lab colors, or with a spot color named for a process ink, are written without the spot ink along or across strokes and in composite print jobs";
 const SPOT_GRADIENTS_CMYK: &str = "RGB and Lab colors in gradients with a spot color are written in CMYK, so the spot ink keeps its plate";
@@ -81,9 +81,10 @@ const SPREAD_CAPPED: &str =
 pub(crate) const SPREAD_STRAIGHTENED: &str =
     "gradients that repeat or reflect with more than 256 Smooth midpoints in all are written with those between a swatch and another color Straight";
 pub(crate) const SPREAD_SIMPLIFIED: &str = "gradients that repeat or reflect are written with fewer stops along the curves of their Smooth midpoints when all their runs would need more than 16384";
-const DCS_SPOTS: &str = "the spot plates of placed DCS files print in process colors when the output device separates the page";
-/// [`DCS_SPOTS`] for a page that no output device separates.
-const IMAGE_SPOTS: &str = "spot plates of images print in process colors: Level 3 PostScript in CMYK keeps those with a spot swatch of their ink's name, at most 28 in an image";
+/// Warns that the spot plates of placed DCS files print in process colors on a page the output device separates.
+pub(crate) const DCS_SPOTS: &str = "the spot plates of placed DCS files print in process colors when the output device separates the page";
+/// Warns that image spot plates print in process colors on a page that no output device separates.
+pub(crate) const IMAGE_SPOTS: &str = "spot plates of images print in process colors: Level 3 PostScript in CMYK keeps those with a spot swatch of their ink's name, at most 28 in an image";
 /// Wedges a conic gradient is written as: one a degree.
 const CONIC_WEDGE_COUNT: usize = 360;
 /// The most colorants a DeviceN color space may have (PostScript's limit).
@@ -676,6 +677,8 @@ pub(crate) struct Scene<'a> {
     device_n_inks: HashMap<String, (Vec<usize>, Vec<usize>)>,
     warnings: Vec<String>,
     brushes: vectorcraft_brush::BrushLookup,
+    /// Applies the live effects in brush art.
+    brush_effects: vectorcraft_effects::BrushArtBaker,
     /// Objects left to look at for the raster effects warning.
     look_left: usize,
     /// Images, and whether their placements are marked `pixelated` → the index in `codes` of what
@@ -790,6 +793,7 @@ impl<'a> Scene<'a> {
             device_n_inks: HashMap::new(),
             warnings: vec![],
             brushes: Default::default(),
+            brush_effects: Default::default(),
             look_left: vectorcraft_effects::MAX_LOOKED_AT,
             images: HashMap::new(),
             colorized_images: HashMap::new(),
@@ -1251,9 +1255,13 @@ impl<'a> Scene<'a> {
         // Off the region, an object is still written when brush art painted along its brushed
         // strokes, or those of the objects in it, can reach the region, or when its type can
         // paint past its box onto the region. Brush art along glyphs starts where they end, so the
-        // two add up.
+        // two add up. So does what live effects in the art add.
         let off = |b: Rect, reach: f64| !overlaps(b.inflate(1.0 + reach, 1.0 + reach), self.region);
-        let reach = || vectorcraft_brush::reach_within(&self.symbols, n) + vectorcraft_effects::type_reach_within(&self.symbols, n);
+        let reach = || {
+            vectorcraft_brush::reach_within(&self.symbols, n)
+                + vectorcraft_effects::type_reach_within(&self.symbols, n)
+                + self.brush_effects.reach(&self.symbols, &self.brushes, n)
+        };
         match n.visual_bounds_with(&self.symbols) {
             Some(b) if !force && off(b, 0.0) && off(b, reach()) => return,
             None if !n.is_container() => return,
@@ -1714,15 +1722,17 @@ impl<'a> Scene<'a> {
             ..TileWriter::default()
         }
         .drawn_under(self.placed * paint_xf);
-        let brushes = &self.brushes;
+        let (brushes, effects) = (&self.brushes, &self.brush_effects);
         let mut art = |path: Option<&BezPath>, st: &StrokeLayer, left: &mut usize| {
             let (brush, path) = (brushes.stroke(doc, st)?, path?);
-            Some(vectorcraft_brush::stroke_pieces_within(doc, &brush, path, st, left))
+            let pieces = vectorcraft_brush::stroke_pieces_within(doc, &brush, path, st, left);
+            // Pieces that already hold too much are measured as they are.
+            Some(if *left == 0 { pieces } else { effects.measure(doc, pieces) })
         };
         let fonts = self.fonts;
         let mut type_art = |n: &Node, t: &TextObject| {
             let fonts = fonts?.borrow();
-            let layout = vectorcraft_text::layout(vectorcraft_text::FontDb::global(), t);
+            let layout = vectorcraft_text::laid_out(t);
             let mut shown = |run: &TextRun, _, g: &PositionedGlyph| {
                 matches!(run.style.fill, Paint::Solid { .. }) && fits_a_font(g) && fonts.shows(g.font_id, g.gid, g.outline.elements().len())
             };
@@ -2011,6 +2021,8 @@ impl<'a> Scene<'a> {
         let mut used = 0;
         let mut budget = vectorcraft_brush::BrushSymbolBudget::new(&mut used, vectorcraft_doc::MAX_SYMBOL_NODES);
         budget.depth_limit = (MAX_NEST - self.nest - 1) as usize;
+        let effects = |pieces| self.brush_effects.bake(doc, pieces);
+        budget.effects = Some(&effects);
         // On a page that the output device separates, brush colors separate as the art's do, once,
         // from the paint the stroke was given.
         let convert = doc.brush_plate.as_ref().filter(|_| self.in_rip);
@@ -2053,7 +2065,7 @@ impl<'a> Scene<'a> {
             self.note_losses(&shape);
             self.shape(&shape, &path.to_bezpath(), *rule);
         }
-        let layout = vectorcraft_text::layout(vectorcraft_text::FontDb::global(), t);
+        let layout = vectorcraft_text::laid_out(t);
         if layout.ruby_omitted {
             self.warn("Ruby readings were omitted to keep text layout bounded");
         }
@@ -2143,16 +2155,24 @@ impl<'a> Scene<'a> {
 
     /// The art of the symbols that type `n` shows as inline graphics, where the type places it
     /// ([`vectorcraft_effects::inline_graphics_art`]). When a limit leaves some of it out, none of the
-    /// graphics of `n` are written, with a warning.
+    /// graphics of `n` are written, with a warning. The fills and strokes of the groups in them, such as
+    /// the steps of a blend, are written as paths ([`vectorcraft_effects::expand_painted`]).
     fn inline_graphics(&mut self, n: &Node) {
         if vectorcraft_effects::inline_symbols(n).next().is_none() {
             return;
         }
         let doc = self.doc;
         let art = vectorcraft_doc::symbol_overrides::with_source_inks(|| vectorcraft_effects::inline_graphics_art(doc, n));
-        match art {
-            Some(graphics) => graphics.iter().for_each(|graphic| self.node(graphic, false)),
-            None => self.warn(TYPE_GRAPHICS),
+        let Some(graphics) = art else {
+            self.warn(TYPE_GRAPHICS);
+            return;
+        };
+        for graphic in graphics {
+            let (graphic, painted) = vectorcraft_effects::expand_painted(doc, || graphic);
+            if !painted {
+                self.warn(vectorcraft_effects::GROUP_PAINT_LEFT_OUT);
+            }
+            self.node(&graphic, false);
         }
     }
 
@@ -3690,13 +3710,9 @@ impl<'a> Scene<'a> {
                 };
                 let spot_code = plates.as_ref().and_then(|p| self.encode_spot_plates(p));
                 let lost_spots = match &plates {
-                    // An image that is too large is left out, with a warning of its own.
-                    Some(plates) => spot_code.is_none() && !too_large(plates) && plates.spots().any(|p| self.prints_spot(p)),
+                    Some(plates) => spot_code.is_none() && plates.spots().any(|p| self.prints_spot(p)),
                     None => spotted,
                 };
-                if lost_spots {
-                    self.warn(if self.in_rip { DCS_SPOTS } else { IMAGE_SPOTS });
-                }
                 let plates = plates.filter(|_| self.in_rip && spot_code.is_none());
                 let own_inks = blob.filter(|_| plates.is_none() && spot_code.is_none());
                 let inks = match own_inks.map_or(Ok(None), |b| self.cmyk_samples(b)) {
@@ -3725,6 +3741,10 @@ impl<'a> Scene<'a> {
                     return;
                 }
                 let e = code.map(|c| self.add_code(c));
+                // An image that is left out has a warning of its own.
+                if lost_spots && e.is_some() {
+                    self.warn(if self.in_rip { DCS_SPOTS } else { IMAGE_SPOTS });
+                }
                 self.images.insert(cache, e);
                 e
             }
@@ -4180,7 +4200,7 @@ impl<'a> Scene<'a> {
             self.warn(LARGE_IMAGE);
             return None;
         }
-        Some(img.to_rgba8())
+        Some(img.into_rgba8())
     }
 
     /// Draw the image of `codes[i]` on the unit square mapped by `place`. Its operators go in when

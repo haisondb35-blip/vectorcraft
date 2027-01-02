@@ -307,6 +307,9 @@
 //! `joined-values` reads code that ships for a message that stays in English: its text has two values side
 //! by side, and no row of a catalog can match it ([`joined_values`]).
 //!
+//! `brush-reach` also reads code that ships: a box that grows by the room of brush art without the live
+//! effects in that art, so what only those effects bring into a region is left out ([`brush_reach`]).
+//!
 //! Ten read code that ships for a wrong answer:
 //! - `default-extras`: the rarely set parts of an object compared with their default, which a path that was
 //!   scaled or turned never equals ([`default_extras`]).
@@ -466,7 +469,8 @@
 //! of them read a user's file whole ([`whole_file`]).
 //!
 //! Every run also compares the files that the engine, the text crate and the interface read and write
-//! directly with a list, whichever lines a change has ([`direct_files`]).
+//! directly with a list, whichever lines a change has ([`direct_files`]). It does the same with the engine
+//! functions that write a file without looking at the open drawings ([`drawing_write`]).
 //!
 //! Test code is a test file (`tests.rs`, `tests_*.rs`, `*_tests.rs`, a file in a `tests` or
 //! `benches` folder, `crates/testkit` or `crates/testkit-core`), an item under `#[cfg(test)]` or
@@ -501,6 +505,7 @@ mod asserted;
 mod bare_decoder;
 mod bare_refusal;
 mod bent_closing_edge;
+mod brush_reach;
 mod build_folder;
 mod builtin_workspace;
 mod cache_key;
@@ -526,6 +531,7 @@ mod dev_dependency;
 mod direct_files;
 mod document_date;
 mod double_borrow;
+mod drawing_write;
 mod dropped_edit;
 mod dropped_frame;
 mod dropped_notes;
@@ -782,6 +788,7 @@ pub enum Rule {
     RefusedBoolean,
     BentClosingEdge,
     UncutOutline,
+    BrushReach,
     LetterPaper,
     BareDecoder,
     JoinedValues,
@@ -938,6 +945,7 @@ impl Rule {
         Rule::RefusedBoolean,
         Rule::BentClosingEdge,
         Rule::UncutOutline,
+        Rule::BrushReach,
         Rule::LetterPaper,
         Rule::BareDecoder,
         Rule::JoinedValues,
@@ -1094,6 +1102,7 @@ impl Rule {
             Rule::RefusedBoolean => "refused-boolean",
             Rule::BentClosingEdge => "bent-closing-edge",
             Rule::UncutOutline => "uncut-outline",
+            Rule::BrushReach => "brush-reach",
             Rule::LetterPaper => "letter-paper",
             Rule::BareDecoder => "bare-decoder",
             Rule::JoinedValues => "joined-values",
@@ -1377,6 +1386,9 @@ impl Rule {
             }
             Rule::UncutOutline => {
                 "take the path from `shape_builder_shapes` in crates/tools/src/builder, which cuts it to every clipping mask around it, or give the outermost clip group to `shown_paths`, which cuts to the masks inside that group: a click must not find a part that a clip group hides. If no mask can be around the path, or the tool changes hidden parts on purpose, say so in an allow comment"
+            }
+            Rule::BrushReach => {
+                "add `BrushArtBaker::reach` of the same object, which gives how far the live effects in brush art paint past the box: an Offset Path in the art of a brush can paint much farther than the brush definition says. If the code draws no brush art, or its caller adds the effects, say so in an allow comment"
             }
             Rule::LetterPaper => {
                 "take the settings from the session, with `default_print_settings`, or with `first_print_settings` for a document that was never set up for printing: both are on the paper of the system's region. If only options other than the paper are read, say so in an allow comment"
@@ -1678,7 +1690,7 @@ fn route_gate_changed(
 /// An `idle-frame` hit also counts if a setup function lost its wait for fonts, and an `untargeted-field`
 /// hit if the field lost its target.
 /// An `unmade-folder` hit also counts if the test lost the line that made the folder.
-/// `joined-values`, `default-extras`, `letter-paper` and `bare-decoder` read the code that ships as well.
+/// `joined-values`, `default-extras`, `letter-paper`, `brush-reach` and `bare-decoder` read the code that ships as well.
 /// A `short-limit` hit also counts if the local or the constant that it reads got a shorter time, or if
 /// the test starts to need the outcome.
 /// An `unlisted-param` or `missing-param` hit also counts if an import gave the name of a function that runs
@@ -1692,6 +1704,7 @@ fn counts_unchanged(hit: &Hit) -> bool {
             | Rule::RefusedBoolean
             | Rule::BentClosingEdge
             | Rule::UncutOutline
+            | Rule::BrushReach
             | Rule::LetterPaper
             | Rule::BareDecoder
             | Rule::JoinedValues
@@ -1818,36 +1831,40 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         hits.extend(stale_path::all(root, &repo)?);
         hits.sort();
         print!("{}", report(&hits, sources.len()));
-        let repo = crate::repo_files(root)?;
-        for checked in [unseeded_random::check(root, &repo), whole_file::check(root, &repo), direct_files::check(root, &repo)] {
-            if let Err(problems) = checked {
-                println!("{problems}");
-            }
-        }
-        if let Err(problems) = shared_method::check(root, &files) {
+        for problems in tree_problems(root, &repo, &files) {
             println!("{problems}");
         }
         return Ok(());
     }
-    let repo = crate::repo_files(root)?;
-    unseeded_random::check(root, &repo)?;
-    whole_file::check(root, &repo)?;
-    direct_files::check(root, &repo)?;
-    let shared = shared_method::check(root, &files);
-    let base = resolve_base(root, opts.base)?;
-    let mut found = hits_since(root, &base, &files, ci_env, &lints_off)?;
-    // These also read files that the change does not have.
-    found.counted.extend(test_only_fn::since(root, &base, &files, &lints_off)?);
-    found.counted.extend(dev_dependency::since(root, &base, &files)?);
-    found.counted.extend(missing_field::since(root, &base)?);
-    found.counted.extend(stale_path::since(root, &base, &repo)?);
-    found.counted.extend(removed_message::since(root, &base, &files)?);
-    found.counted.extend(unloaded);
-    found.counted.sort();
-    match (shared, finish(&found.counted, found.older, found.files, &base)) {
-        (Err(shared), Err(changed)) => Err(format!("{shared}\n{changed}")),
-        (shared, changed) => shared.and(changed),
-    }
+    let changes = || {
+        let base = resolve_base(root, opts.base)?;
+        let mut found = hits_since(root, &base, &files, ci_env, &lints_off)?;
+        // These also read files that the change does not have.
+        found.counted.extend(test_only_fn::since(root, &base, &files, &lints_off)?);
+        found.counted.extend(dev_dependency::since(root, &base, &files)?);
+        found.counted.extend(missing_field::since(root, &base)?);
+        found.counted.extend(stale_path::since(root, &base, &repo)?);
+        found.counted.extend(removed_message::since(root, &base, &files)?);
+        found.counted.extend(unloaded);
+        found.counted.sort();
+        finish(&found.counted, found.older, found.files, &base)
+    };
+    let mut problems = tree_problems(root, &repo, &files);
+    problems.extend(changes().err());
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("\n")) }
+}
+
+/// What each rule that reads the whole tree reports, without the rules that find nothing. `repo` are the
+/// files of the repository and `files` its Rust files.
+fn tree_problems(root: &Path, repo: &[String], files: &[String]) -> Vec<String> {
+    let checks = [
+        unseeded_random::check(root, repo),
+        whole_file::check(root, repo),
+        direct_files::check(root, repo),
+        drawing_write::check(root, repo),
+        shared_method::check(root, files),
+    ];
+    checks.into_iter().filter_map(Result::err).collect()
 }
 
 /// What the lint finds in the changes since a base.
@@ -4523,6 +4540,7 @@ pub fn lint_file(path: &str, src: &str, ctx: &Ctx) -> Vec<Hit> {
     hits.extend(refused_boolean::hits(&file, inherited_cfgs));
     hits.extend(bent_closing_edge::hits(&file, inherited_cfgs));
     hits.extend(uncut_outline::hits(&file, inherited_cfgs));
+    hits.extend(brush_reach::hits(&file, inherited_cfgs));
     hits.extend(letter_paper::hits(&file, inherited_cfgs));
     hits.extend(bare_decoder::hits(&file, inherited_cfgs));
     hits.extend(joined_values::hits(&file, inherited_cfgs));
@@ -23580,6 +23598,35 @@ mod tests {
             std::fs::write(repo.join(path), src).unwrap();
             let shipped = newly_shipped(&repo, &tree, path, &hits, &ctx());
             assert_eq!(shipped.iter().map(|h| h.line).collect::<Vec<_>>(), lines, "{base}");
+        }
+    }
+
+    /// A problem of the whole tree does not hide the others, nor the hits in the changed lines.
+    #[test]
+    fn one_run_reports_what_every_rule_finds() {
+        let (tests, reader) = ("crates/x/src/tests.rs", "crates/import/src/new.rs");
+        let test = |compared: &str| format!("#[test]\nfn t() {{\n    let x = f();\n    assert_eq!({compared});\n}}\n");
+        let repo = TempRepo::new("every-rule");
+        // There is no configuration with the fixed seed.
+        for (path, text) in [
+            ("xtask/src/test_lint/whole_file.rs", String::new()),
+            (reader, "fn f(p: &Path) {\n    std::fs::read(p);\n}\n".to_owned()),
+            (tests, test("x, 1")),
+        ] {
+            let path = repo.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        git(&repo, &["init", "--quiet"]).unwrap();
+        git(&repo, &["add", "-A"]).unwrap();
+        let author = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        git(&repo, &[&author[..], &["commit", "--quiet", "-m", "files"]].concat()).unwrap();
+        std::fs::write(repo.join(tests), test("x, x")).unwrap();
+
+        let problems = run(&repo, &["--base", "HEAD"]).unwrap_err();
+
+        for expected in [".cargo/config.toml: `[env]` has no line", &format!("{reader}: 1 calls of"), &format!("{tests}:4: ")] {
+            assert!(problems.contains(expected), "{expected} is not in {problems}");
         }
     }
 
