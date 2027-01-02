@@ -1491,7 +1491,9 @@ pub fn side_pane(app: &mut crate::VectorcraftApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("AI Assistant").font(crate::theme::semibold(15.0)).color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if craft::ui::contract::Show::show(craft::ui::contract::Props::tooltip(craft::ui::buttons::Button::new("×"), "Close"), ui).clicked() {
+                    if craft::ui::contract::Show::show(craft::ui::contract::Props::tooltip(craft::ui::buttons::Button::new("×"), "Close"), ui)
+                        .clicked()
+                    {
                         app.assistant_open = false;
                     }
                 });
