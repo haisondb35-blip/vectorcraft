@@ -1290,7 +1290,7 @@ pub fn markdown(ui: &mut egui::Ui, text: &str) {
                 });
             }
             Block::Rule => {
-                ui.separator();
+                craft::ui::contract::Show::show(craft::ui::display::Divider::horizontal(), ui);
             }
             Block::Blank => ui.add_space(4.0),
             Block::Text(p) => rich(ui, &p, size, t.text, false),
@@ -1435,10 +1435,10 @@ fn api_settings(a: &mut Assistant, ui: &mut egui::Ui) {
         };
         ui.label(egui::RichText::new(note).small().color(dim));
         ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
+            if craft::ui::contract::Show::show(craft::ui::buttons::Button::new("Save"), ui).clicked() {
                 save = true;
             }
-            if ui.button("Cancel").clicked() {
+            if craft::ui::contract::Show::show(craft::ui::buttons::Button::new("Cancel"), ui).clicked() {
                 a.load_api();
             }
             let page = a.provider.download_page();
@@ -1491,7 +1491,7 @@ pub fn side_pane(app: &mut crate::VectorcraftApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("AI Assistant").font(crate::theme::semibold(15.0)).color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("×").on_hover_text("Close").clicked() {
+                    if craft::ui::contract::Show::show(craft::ui::contract::Props::tooltip(craft::ui::buttons::Button::new("×"), "Close"), ui).clicked() {
                         app.assistant_open = false;
                     }
                 });
@@ -1628,7 +1628,7 @@ pub fn pane(app: &mut crate::VectorcraftApp, ui: &mut egui::Ui) {
     // the conversation scrolls in the room above them.
     let mut send = false;
     egui::Panel::bottom("assistant_input").resizable(false).show_separator_line(false).frame(egui::Frame::NONE).show(ui, |ui| {
-        ui.separator();
+        craft::ui::contract::Show::show(craft::ui::display::Divider::horizontal(), ui);
         let busy = a.busy();
         let edit = egui::TextEdit::multiline(&mut a.input).hint_text(ask).desired_rows(2).desired_width(f32::INFINITY);
         // The box stays editable while the assistant works: a disabled box drops the keyboard
@@ -1646,7 +1646,7 @@ pub fn pane(app: &mut crate::VectorcraftApp, ui: &mut egui::Ui) {
         send = enter && !busy;
         ui.horizontal(|ui| {
             if a.busy() {
-                if ui.button("Stop").clicked() {
+                if craft::ui::contract::Show::show(craft::ui::buttons::Button::new("Stop"), ui).clicked() {
                     a.stop();
                 }
             } else if ui.add_enabled(!a.input.trim().is_empty(), egui::Button::new("Send")).clicked() {
